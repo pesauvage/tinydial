@@ -25,6 +25,10 @@ jobs:
             args: ""
             bundle: src-tauri/target/release/bundle/nsis/*.exe
     runs-on: ${{ matrix.os }}
+    env:
+      # reqwest's rustls uses aws-lc-rs: on Windows x86_64 its build needs NASM,
+      # or this switch to use the objects aws-lc-sys ships prebuilt.
+      AWS_LC_SYS_PREBUILT_NASM: 1
     steps:
       - uses: actions/checkout@v4
 
