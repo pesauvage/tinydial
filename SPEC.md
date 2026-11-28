@@ -831,8 +831,29 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     fenêtre Réglages en processus séparé, sans WebKit.
 
 ### Jalon E — Mode API Spotify
-- ⏳ **E1.** Auth (§3) : PKCE, serveur de callback, `token.json` (0600 / DPAPI), refresh
+- 🔄 **E1.** Auth (§3) : PKCE, serveur de callback, `token.json` (0600 / DPAPI), refresh
   avec mutex, `invalid_grant`, expiration à 6 mois.
+  - 28/11/2026 (`src-tauri/src/spotify_api/`, outil `cargo run -- --spotify-auth
+    login|status|refresh|logout`) : 58 tests, dont un faux endpoint de token local
+    (8 refresh concurrents → 1 requête). Vérifié à la main : serveur de callback (curl,
+    écoute sur 127.0.0.1 seulement, port occupé, mauvais state, `access_denied`),
+    vrai HTTPS vers `accounts.spotify.com`, resserrement des permissions et exclusion
+    Time Machine de `token.json`, purge sur `invalid_grant`.
+  - TLS : rustls avec aws-lc-rs (défaut de reqwest 0.13), magasin de certificats de
+    l'OS. Avec ring, tout client reqwest construit avant l'installation d'un provider
+    paniquait, y compris le client Sonos. Sous Windows, aws-lc-sys demande NASM : la CI
+    utilise ses objets précompilés (`AWS_LC_SYS_PREBUILT_NASM`), à confirmer au
+    prochain run.
+  - Choix : `token.json` ne contient que `refresh_token` et `authorized_at` ; échéance =
+    `authorized_at` + 6 mois calendaires (UTC, dernier jour du mois si besoin). Un
+    autre 4xx du refresh met « Reconnexion nécessaire » sans purger le fichier. Après
+    `invalid_grant`, le fichier est purgé : au lancement suivant, l'état est « non
+    connecté ». Un mauvais `state` reçoit un 400, mais le serveur continue d'écouter
+    (vieil onglet). La page « Connecté » n'est envoyée qu'après le `POST /api/token`.
+  - Reste : la vraie connexion avec le compte de l'utilisateur (checklist dans le
+    rapport de la session E1), la compilation Windows (DPAPI), et la validation des
+    nouveaux textes d'interface (« Client ID invalide : … », « Connexion abandonnée : pas
+    de réponse de Spotify en 5 min »…) lors de E3.
 - ⏳ **E2.** Client API (§4) : cache d'état, table des erreurs, intégration aux règles de
   choix de la cible.
 - ⏳ **E3.** Onglet « Mode API Spotify » des Réglages, avec l'avertissement du §1.
