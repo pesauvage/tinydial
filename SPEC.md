@@ -1226,8 +1226,12 @@ l'utilisateur teste sur sa machine, puis un commit. Statut des tâches : ⏳ à 
       5 variantes du menu sans aucun pixel écarté de plus de 5 % (le menu s'est
       ouvert 1 pt plus à gauche). Images dans `design/review/out/a2/` ;
     - README (*Requirements*, *Build from source*) validé par l'utilisateur le
-      04/12/2026. Reste : les marges des lignes avec image sur macOS 26 (§6), et un
-      premier passage de la CI sur GitHub après le push.
+      04/12/2026 ;
+    - CI sur GitHub (run 47372955536, `dev` à `0006581`, après la fusion de G1 et A2,
+      poussé avec l'accord de l'utilisateur) : les deux jobs verts ; artefact
+      `tinydial-macOS` = `Tinydial_0.1.0_aarch64.dmg` (2,6 Mo), app arm64 seule
+      (`lipo -info`) et `LSMinimumSystemVersion` 26.0 ; installeur Windows produit.
+      Reste : les marges des lignes avec image sur macOS 26 (§6).
 - 🔄 **A1. Packaging macOS** : installer le dmg produit par la CI (« Run workflow »),
   passer Gatekeeper, vérifier la translocation et l'absence d'icône dans le Dock.
   *Terminé quand* la procédure exacte de premier lancement est notée au §8 et
