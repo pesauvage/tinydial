@@ -722,24 +722,24 @@ que l'OSD soit activé ou non.
   - Les lignes facultatives (erreur, titre) sont insérées et retirées : le menu de
     Tauri ne sait pas les cacher. Titre et artiste sur une ligne, « Titre – Artiste » ;
     pas de sous-titre, donc pas de « Lancez Spotify ou vérifiez le réseau Sonos ». Un
-    menu Win32 ne coupe pas le texte : SCVC le coupe à 60 caractères (« … »), et double
+    menu Win32 ne coupe pas le texte : Tinydial le coupe à 60 caractères (« … »), et double
     les `&`.
   - Icônes Segoe Fluent Icons (Segoe MDL2 Assets sous Windows 10) : `MusicNote`,
     `Speakers`, `Previous`, `Play` / `Pause`, `Next`, `Setting`, `Document`, `Download`,
-    `PowerButton`, `Warning` en orange. SCVC les dessine à l'échelle de la barre des
+    `PowerButton`, `Warning` en orange. Tinydial les dessine à l'échelle de la barre des
     tâches (16 px à 100 %) et les pose sur le menu lui-même (muda les dessinerait à
     16 px à toute échelle). Gris comme le texte sur une ligne grisée.
-  - Le menu suit le mode Windows, comme la barre des tâches d'où il s'ouvre : SCVC
+  - Le menu suit le mode Windows, comme la barre des tâches d'où il s'ouvre : Tinydial
     force le mode clair ou sombre de ses menus (fonction non documentée de Windows,
     déjà utilisée par tao), et ses icônes suivent.
-  - Raccourcis écrits par SCVC après la commande : « Ctrl+Alt+Maj+→ », « Ctrl+Alt+Maj+
+  - Raccourcis écrits par Tinydial après la commande : « Ctrl+Alt+Maj+→ », « Ctrl+Alt+Maj+
     Espace » (noms de Windows en français, flèches en symboles ; choix de l'utilisateur,
     C, 01/12/2026). La touche s'écrit comme dans les Réglages (§7 *Raccourcis*) : même
     lettre selon la disposition du clavier, mêmes noms de touches (une seule liste,
     choix de l'utilisateur, C, 02/12/2026) ; modificateurs dans l'ordre de Windows
     (« Win+Ctrl+Alt+Maj+A »). En anglais : « Ctrl+Alt+Shift+→ »,
     « Ctrl+Alt+Shift+Space ». Réécrits à chaque ouverture du menu.
-  - Pas de ligne de permission : Windows n'en demande pas pour piloter Spotify, et SCVC
+  - Pas de ligne de permission : Windows n'en demande pas pour piloter Spotify, et Tinydial
     n'ajoute pas de règle de pare-feu (§4 *Sonos*).
 - Anglais (D5) : les commandes en majuscules de titre, comme les menus de macOS
   (« Previous », « Play », « Settings… », « Open Log », « Tinydial x.y.z — Check for
@@ -823,7 +823,7 @@ Une lecture : les lecteurs (comme pour une action), puis l'état de la cible
   par `WTSRegisterSessionNotification`, réseau par `NotifyUnicastIpAddressChange`
   (adresses IPv4 qui apparaissent ou disparaissent). Windows répète certains de ces
   messages (deux « reprise » au réveil par l'utilisateur ; verrouillage puis
-  déconnexion de la console au changement d'utilisateur) : SCVC n'en garde qu'un.
+  déconnexion de la console au changement d'utilisateur) : Tinydial n'en garde qu'un.
 
 ## 7. Réglages et configuration
 
@@ -856,7 +856,7 @@ applications, comme les autres fenêtres ; la bulle et le menu suivent le mode W
     réenregistrés après.
   - La touche est enregistrée par **code physique** (`KeyboardEvent.code`), ce qui
     fonctionne aussi en AZERTY. Windows enregistre une touche virtuelle, que la
-    disposition place : SCVC enregistre celle que donne la touche physique dans la
+    disposition place : Tinydial enregistre celle que donne la touche physique dans la
     disposition courante (AZERTY : la touche de `KeyQ` s'enregistre comme `KeyA`, et le
     raccourci se déclenche bien sur la touche marquée A). Une touche de signe sans
     équivalent connu (« ! » de l'AZERTY) est refusée comme par l'OS (C, 02/12/2026).
@@ -1013,8 +1013,8 @@ prev_track    = "Ctrl+Alt+Cmd+Left"
 - WebView2 : bootstrapper téléchargé par l'installeur s'il manque, en silence
   (`webviewInstallMode`). Installeur en français sur un Windows en français, en anglais
   sinon.
-- Désinstallation : le modèle NSIS de Tauri retire l'entrée `HKCU\…\Run\SCVC` ; un
-  crochet (`src-tauri/windows/hooks.nsh`) supprime **toujours** `%APPDATA%\SCVC\`
+- Désinstallation : le modèle NSIS de Tauri retire l'entrée `HKCU\…\Run\Tinydial` ; un
+  crochet (`src-tauri/windows/hooks.nsh`) supprime **toujours** `%APPDATA%\Tinydial\`
   (config, `token.json`, journaux), sauf lors d'une mise à jour par-dessus (décision de
   l'utilisateur, 30/11/2026). La case « Supprimer les données de l'application » de
   Tauri ne vise que les dossiers de WebView2.
@@ -1358,6 +1358,15 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
   Windows, installeur produit (run 47075131918). À tester sur le PC : la liste
   « À tester » de D3 (mise en page, hauteur, saisie, AZERTY, lancement au démarrage,
   mémoire de WebView2, copier-coller, couleur d'accent).
+- Nouveau nom (03/12/2026, après la fusion de F0) : les parties Windows s'appellent
+  Tinydial : classes et titres des fenêtres cachées (`TINYDIAL_OSD`, `TINYDIAL_TRAY`…),
+  `TINYDIAL_OSD_THEME`, clé `Run\Tinydial`, crochet de désinstallation
+  (`%APPDATA%\Tinydial`), installeur `Tinydial_0.1.0_x64-setup.exe` ; aucun message de
+  la bulle affiché sous Windows ne contient le nom. Le brief du PC fait passer de SCVC
+  à Tinydial si SCVC a tourné sur le PC : Tinydial lancé une première fois, SCVC
+  quitté, pour reprendre `%APPDATA%\SCVC` (§7), puis SCVC désinstallé. 343 tests verts
+  sur le Mac ; CI : 333 tests verts sous Windows, installeur
+  `Tinydial_0.1.0_x64-setup.exe` produit (run 47320934021).
 - 🔄 **C1. OSD Windows** (§5) : fenêtre en couches, DPI par écran ; raccourcis et
   répétition (l'OS répète-t-il ?).
   - Écrit : `osd/windows.rs` (bulle Fluent, même mise en page et même défilement que le
