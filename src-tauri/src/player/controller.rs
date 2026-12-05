@@ -186,7 +186,7 @@ enum Header {
 }
 
 /// What the tray shows of a target: playing or not, its title, and its
-/// mute (Sonos), shuffle and repeat when known.
+/// mute (Sonos), shuffle and repeat when known, or locked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct TargetStatus {
     transport: Transport,
@@ -194,6 +194,7 @@ struct TargetStatus {
     muted: Option<bool>,
     shuffle: Option<bool>,
     repeat: Option<bool>,
+    switches_locked: bool,
 }
 
 /// The series a pending discovery retry belongs to.
@@ -926,14 +927,15 @@ impl<P: Port> Controller<P> {
         match result {
             Ok(status) => {
                 debug!(
-                    "status of {}: {:?}, {}, volume {}, muted {}, shuffle {}, repeat {} ({took} ms)",
+                    "status of {}: {:?}, {}, volume {}, muted {}, shuffle {}, repeat {}{} ({took} ms)",
                     self.name(&target),
                     status.transport,
                     status.track.as_ref().map_or_else(|| "no title".to_owned(), Track::to_string),
                     percent(status.volume),
                     flag(status.muted),
                     flag(status.shuffle),
-                    flag(status.repeat)
+                    flag(status.repeat),
+                    if status.switches_locked { " (locked)" } else { "" }
                 );
                 if target == Target::LocalSpotify {
                     self.automation_denied = false;
@@ -947,6 +949,7 @@ impl<P: Port> Controller<P> {
                     shown.muted = status.muted;
                     shown.shuffle = status.shuffle;
                     shown.repeat = status.repeat;
+                    shown.switches_locked = status.switches_locked;
                 }
             }
             Err(f) => {
@@ -1289,6 +1292,7 @@ impl<P: Port> Controller<P> {
             transport: status.transport,
             shuffle: status.shuffle,
             repeat: status.repeat,
+            switches_locked: status.switches_locked,
             error: self.last_error.clone(),
             automation_denied: self.automation_denied,
             local_network_denied: self.local_network_denied,

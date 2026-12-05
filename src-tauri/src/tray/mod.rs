@@ -116,6 +116,9 @@ pub struct TrayView {
     /// Shuffle and repeat, when known (G1).
     pub shuffle: Option<bool>,
     pub repeat: Option<bool>,
+    /// Shuffle and repeat cannot be switched: a Spotify Connect group that
+    /// the local app does not drive (SPEC §4).
+    pub switches_locked: bool,
     /// The last error, until the next success (SPEC §5).
     pub error: Option<String>,
     /// The Automation permission for Spotify was refused (`-1743`).
@@ -181,11 +184,13 @@ pub struct MenuSpec {
 
 /// The menu for `view` (SPEC §6, *Variantes de l'en-tête*): the commands
 /// are greyed without a target; Previous, Play/Pause, Next, Shuffle and
-/// Repeat also for a Sonos group on its TV or line-in input; the slider
+/// Repeat also for a Sonos group on its TV or line-in input; Shuffle and
+/// Repeat also when locked (Spotify Connect driven elsewhere); the slider
 /// until the volume is known.
 pub fn menu_spec(view: &TrayView) -> MenuSpec {
     let has_target = matches!(view.header, Header::Target { .. });
     let controls = has_target && view.transport != Transport::NoControls;
+    let switches = controls && !view.switches_locked;
     let (volume, muted) = match view.header {
         Header::Target { volume, muted, .. } => (volume, muted),
         _ => (None, false),
@@ -205,10 +210,10 @@ pub fn menu_spec(view: &TrayView) -> MenuSpec {
         play_pause: if view.transport == Transport::Playing { PlayPauseLine::Pause } else { PlayPauseLine::Play },
         play_pause_enabled: controls,
         next_enabled: controls,
-        shuffle: controls && view.shuffle == Some(true),
-        shuffle_enabled: controls,
-        repeat: controls && view.repeat == Some(true),
-        repeat_enabled: controls,
+        shuffle: switches && view.shuffle == Some(true),
+        shuffle_enabled: switches,
+        repeat: switches && view.repeat == Some(true),
+        repeat_enabled: switches,
     }
 }
 
@@ -529,6 +534,18 @@ mod tests {
         assert!(!spec.shuffle_enabled && !spec.repeat_enabled && !spec.shuffle);
         assert!(spec.volume_enabled && spec.mute_enabled, "the volume works on the TV input");
         assert_eq!(spec.player, "Arc Ultra + One (Sonos) · 45\u{202F}%");
+    }
+
+    #[test]
+    fn locked_switches_grey_shuffle_and_repeat_only() {
+        let view = TrayView { shuffle: Some(true), repeat: Some(true), switches_locked: true, ..playing() };
+        let spec = menu_spec(&view);
+        assert!(!spec.shuffle_enabled && !spec.repeat_enabled && !spec.shuffle && !spec.repeat);
+        assert!(
+            spec.previous_enabled && spec.play_pause_enabled && spec.next_enabled,
+            "Spotify Connect takes the transport commands"
+        );
+        assert!(spec.volume_enabled && spec.mute_enabled);
     }
 
     #[test]

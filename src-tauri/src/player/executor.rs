@@ -199,6 +199,9 @@ pub struct Status {
     pub muted: Option<bool>,
     pub shuffle: Option<bool>,
     pub repeat: Option<bool>,
+    /// Shuffle and repeat cannot be switched from here: a Spotify Connect
+    /// group that the local app does not drive (SPEC §4).
+    pub switches_locked: bool,
 }
 
 /// The players, as read for the choice of the target.
@@ -601,7 +604,7 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
         for (index, group) in groups {
             let name = &players.sonos[index].name;
             let track = match sonos.track(&group) {
-                Ok(track) => track.map(|t| TrackKey { uri: t.uri, title: Some(t.title), artist: t.artist }),
+                Ok(track) => track.map(track_key),
                 Err(e) => {
                     debug!("players: cannot read the track of {name}: {e}");
                     None
@@ -619,23 +622,60 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
         if tracks.is_empty() {
             return;
         }
+        let app = self.app_track(&tracks);
+        parts.push(format!("Spotify track {app}"));
+        if let LocalSpotify::Running { track, .. } = &mut players.local_spotify {
+            *track = Some(app);
+        }
+    }
+
+    /// The app's track, read as far as comparing it with `groups` needs
+    /// ([`TrackKey::same_as`]): its URI when a group has one, then its title
+    /// and artist when a URI is missing on either side.
+    fn app_track(&mut self, groups: &[TrackKey]) -> TrackKey {
         let mut app = TrackKey::default();
-        if tracks.iter().any(|t| t.uri.is_some()) {
+        if groups.iter().any(|t| t.uri.is_some()) {
             app.uri = self.spotify.track_id().unwrap_or_else(|f| {
                 debug!("players: app track id unknown: {}", f.detail);
                 None
             });
         }
-        if app.uri.is_none() || tracks.iter().any(|t| t.uri.is_none()) {
+        if app.uri.is_none() || groups.iter().any(|t| t.uri.is_none()) {
             match self.spotify.now_playing() {
                 Ok(now) => (app.title, app.artist) = (now.title, now.artist),
                 Err(f) => debug!("players: app track unknown: {}", f.detail),
             }
         }
-        parts.push(format!("Spotify track {app}"));
-        if let LocalSpotify::Running { track, .. } = &mut players.local_spotify {
-            *track = Some(app);
+        app
+    }
+
+    /// Does the local app drive this Spotify Connect group, on `track`? The
+    /// same test as the same-device exception (SPEC §1): the app shows the
+    /// group's track. The app then knows the group's shuffle and repeat,
+    /// which the group itself always reports as `NORMAL` (SPEC §4).
+    fn app_drives(&mut self, track: Option<Track>) -> bool {
+        let Some(group) = track.map(track_key) else {
+            debug!("Connect: group track unknown, shuffle and repeat locked");
+            return false;
+        };
+        if !self.spotify.is_running() {
+            debug!("Connect: Spotify not running, shuffle and repeat locked");
+            return false;
         }
+        let app = self.app_track(std::slice::from_ref(&group));
+        let drives = app.same_as(&group);
+        debug!(
+            "Connect: group track {group}, app track {app}: {}",
+            if drives { "the app drives the group" } else { "driven elsewhere, shuffle and repeat locked" }
+        );
+        drives
+    }
+
+    /// Shuffle or repeat of the local app, read then written the other way.
+    fn switch_app(&mut self, switch: Switch) -> Result<bool, Failure> {
+        let on = !self.spotify.switch(switch)?;
+        self.spotify.set_switch(switch, on)?;
+        Ok(on)
     }
 
     /// The group whose coordinator is `coordinator`, re-reading the topology
@@ -686,28 +726,44 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
 
     /// The target's state for the tray: a Sonos group's transport state,
     /// source (no commands on the TV or line-in input), title, group
-    /// volume, mute and play mode (~70 ms); the local app's player state,
-    /// title, volume, shuffle and repeat (~100 ms). Only a failure to read
-    /// the state fails the whole read.
+    /// volume, mute and play mode (~70 ms), the play mode read from the app
+    /// on Spotify Connect ([`Self::app_drives`]); the local app's player
+    /// state, title, volume, shuffle and repeat (~100 ms). Only a failure
+    /// to read the state fails the whole read.
     fn status(&mut self, target: &Target) -> Result<Status, Failure> {
         use crate::tray::Transport;
         match target {
-            Target::Sonos(id) => self.on_group(id, |s, g| {
-                let state = transport_state(&s.transport_state(g)?);
-                let input = matches!(s.source(g), Ok(Source::Tv | Source::LineIn));
-                let transport = match state {
-                    _ if input => Transport::NoControls,
-                    state if state.is_playing() => Transport::Playing,
-                    _ => Transport::Paused,
-                };
-                let track = if input { None } else { s.track(g).unwrap_or(None) };
-                let volume = s.group_volume(g).ok();
-                let muted = s.group_mute(g).ok();
-                let mode = if input { None } else { s.play_mode(g).ok() };
-                let shuffle = mode.map(|m| Switch::Shuffle.of(m));
-                let repeat = mode.map(|m| Switch::Repeat.of(m));
-                Ok(Status { transport, track, volume, muted, shuffle, repeat })
-            }),
+            Target::Sonos(id) => {
+                let (mut status, connect) = self.on_group(id, |s, g| {
+                    let state = transport_state(&s.transport_state(g)?);
+                    let source = s.source(g);
+                    let input = matches!(source, Ok(Source::Tv | Source::LineIn));
+                    let connect = source.as_ref().is_ok_and(Source::is_spotify_connect);
+                    let transport = match state {
+                        _ if input => Transport::NoControls,
+                        state if state.is_playing() => Transport::Playing,
+                        _ => Transport::Paused,
+                    };
+                    let track = if input { None } else { s.track(g).unwrap_or(None) };
+                    let volume = s.group_volume(g).ok();
+                    let muted = s.group_mute(g).ok();
+                    // Spotify Connect: the group's play mode is always NORMAL.
+                    let mode = if input || connect { None } else { s.play_mode(g).ok() };
+                    let shuffle = mode.map(|m| Switch::Shuffle.of(m));
+                    let repeat = mode.map(|m| Switch::Repeat.of(m));
+                    let status = Status { transport, track, volume, muted, shuffle, repeat, switches_locked: false };
+                    Ok((status, connect))
+                })?;
+                if connect {
+                    if self.app_drives(status.track.clone()) {
+                        status.shuffle = self.spotify.switch(Switch::Shuffle).ok();
+                        status.repeat = self.spotify.switch(Switch::Repeat).ok();
+                    } else {
+                        status.switches_locked = true;
+                    }
+                }
+                Ok(status)
+            }
             Target::LocalSpotify => {
                 let playing = self.spotify.playing()?;
                 let track = self.spotify.now_playing().ok().and_then(|now| now.track());
@@ -715,7 +771,7 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
                 let shuffle = self.spotify.switch(Switch::Shuffle).ok();
                 let repeat = self.spotify.switch(Switch::Repeat).ok();
                 let transport = if playing { Transport::Playing } else { Transport::Paused };
-                Ok(Status { transport, track, volume, muted: None, shuffle, repeat })
+                Ok(Status { transport, track, volume, muted: None, shuffle, repeat, switches_locked: false })
             }
             Target::SpotifyApi(_) => Err(api_unavailable()),
         }
@@ -830,15 +886,27 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
         }
     }
 
-    /// Shuffle or repeat, read then written the other way.
+    /// Shuffle or repeat, read then written the other way. A Sonos group on
+    /// Spotify Connect takes `SetPlayMode` but always reads `NORMAL` (SPEC
+    /// §4): the switch goes through the local app when it drives the group,
+    /// and is refused otherwise.
     fn switch(&mut self, target: &Target, switch: Switch) -> Result<bool, Failure> {
         match target {
-            Target::Sonos(id) => self.on_group(id, |s, g| s.switch_play_mode(g, switch)).map(|mode| switch.of(mode)),
-            Target::LocalSpotify => {
-                let on = !self.spotify.switch(switch)?;
-                self.spotify.set_switch(switch, on)?;
-                Ok(on)
+            Target::Sonos(id) => {
+                let connect = self.on_group(id, |s, g| {
+                    let source = s.source(g)?;
+                    Ok(source.is_spotify_connect().then(|| (source, s.track(g).unwrap_or(None))))
+                })?;
+                let Some((source, track)) = connect else {
+                    return self.on_group(id, |s, g| s.switch_play_mode(g, switch)).map(|mode| switch.of(mode));
+                };
+                if self.app_drives(track) {
+                    self.switch_app(switch)
+                } else {
+                    Err(Failure::from_sonos(&SonosError::UnsupportedSource(source)))
+                }
             }
+            Target::LocalSpotify => self.switch_app(switch),
             Target::SpotifyApi(_) => Err(api_unavailable()),
         }
     }
@@ -874,6 +942,11 @@ impl<S: SpotifyBackend, N: SonosBackend> Executor for PlayerExecutor<S, N> {
         self.post(outcome, started);
         self.report_stale();
     }
+}
+
+/// A group's track, as the same-device exception compares it.
+fn track_key(track: Track) -> TrackKey {
+    TrackKey { uri: track.uri, title: Some(track.title), artist: track.artist }
 }
 
 /// The source as rules 5 and 7 see it.
@@ -1797,6 +1870,67 @@ mod tests {
         let outcomes = h.run(Command::Switch(arc(), Switch::Shuffle));
         let [Outcome::Switched(_, Switch::Shuffle, Err(f))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
         assert_eq!(f.message, "Action non disponible sur cette source");
+    }
+
+    #[test]
+    fn switches_on_spotify_connect_go_through_the_app_that_drives_the_group() {
+        let mut h = paused_connect(Some(URI));
+        h.executor.spotify.repeat = true;
+        assert_eq!(
+            h.run(Command::Switch(arc(), Switch::Shuffle)),
+            [Outcome::Switched(arc(), Switch::Shuffle, Ok(true))]
+        );
+        assert_eq!(
+            h.calls(),
+            [
+                "sonos source RINCON_ARC",
+                "sonos track RINCON_ARC",
+                "spotify track_id",
+                "spotify Shuffle",
+                "spotify set Shuffle true",
+            ]
+        );
+        assert_eq!(
+            h.run(Command::Switch(arc(), Switch::Repeat)),
+            [Outcome::Switched(arc(), Switch::Repeat, Ok(false))],
+            "the app's setting, not the group's NORMAL"
+        );
+        assert!(h.executor.spotify.shuffle && !h.executor.spotify.repeat);
+        assert_eq!(h.sonos().groups[0].mode, PlayMode { shuffle: false, repeat: sonos::Repeat::Off });
+    }
+
+    #[test]
+    fn switches_on_spotify_connect_driven_elsewhere_are_refused() {
+        let mut h = paused_connect(Some("spotify:track:0000000000000000000000"));
+        let outcomes = h.run(Command::Switch(arc(), Switch::Shuffle));
+        let [Outcome::Switched(_, Switch::Shuffle, Err(f))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(f.message, "Action non disponible sur cette source");
+        assert_eq!(h.calls(), ["sonos source RINCON_ARC", "sonos track RINCON_ARC", "spotify track_id"]);
+        assert!(!h.executor.spotify.shuffle);
+
+        // Spotify closed: refused without a word to it.
+        h.executor.spotify.running = false;
+        let outcomes = h.run(Command::Switch(arc(), Switch::Repeat));
+        let [Outcome::Switched(_, Switch::Repeat, Err(f))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(f.message, "Action non disponible sur cette source");
+        assert_eq!(h.calls(), ["sonos source RINCON_ARC", "sonos track RINCON_ARC"]);
+    }
+
+    #[test]
+    fn status_on_spotify_connect_reads_the_switches_from_the_app_or_locks_them() {
+        let mut h = paused_connect(Some(URI));
+        h.executor.spotify.shuffle = true;
+        let outcomes = h.run(Command::Status(arc()));
+        let [Outcome::Status(_, Ok(status))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!((status.shuffle, status.repeat, status.switches_locked), (Some(true), Some(false), false));
+        assert!(!h.calls().iter().any(|c| c.starts_with("sonos play_mode")), "always NORMAL on Connect: not read");
+
+        h.executor.spotify.track_id = Some("spotify:track:0000000000000000000000".into());
+        let outcomes = h.run(Command::Status(arc()));
+        let [Outcome::Status(_, Ok(status))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!((status.shuffle, status.repeat, status.switches_locked), (None, None, true));
+        assert_eq!(status.track.as_ref().map(|t| t.title.as_str()), Some("Everflow"), "the rest is the group's");
+        assert!(!h.calls().iter().any(|c| c == "spotify Shuffle"));
     }
 
     #[test]
