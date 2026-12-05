@@ -557,8 +557,8 @@ texts! {
         en: "Clear the {action} shortcut",
     }
     SettingsShortcutsHelpMac {
-        fr: "Cliquez sur un champ puis appuyez sur la combinaison. Pendant la saisie, les raccourcis de Tinydial sont suspendus. La combinaison doit contenir ⌘ ou ⌃.",
-        en: "Click a field, then press the key combination. Tinydial's shortcuts are paused while you type. The combination must include ⌘ or ⌃.",
+        fr: "Cliquez sur un champ puis appuyez sur la combinaison, ou sur une touche seule comme F13. Pendant la saisie, les raccourcis de Tinydial sont suspendus. macOS refuse ⌥ et ⌥⇧ sans ⌘ ni ⌃.",
+        en: "Click a field, then press the key combination, or a single key such as F13. Tinydial's shortcuts are paused while you type. macOS refuses ⌥ and ⌥⇧ without ⌘ or ⌃.",
     }
     SettingsShortcutsHelpWindows {
         fr: "Cliquez sur un champ puis appuyez sur la combinaison. Pendant la saisie, les raccourcis de Tinydial sont suspendus. La combinaison doit contenir Ctrl, Alt ou Win.",
@@ -569,15 +569,13 @@ texts! {
         fr: "Valeurs par défaut",
         en: "Restore Defaults",
     }
-    SettingsShortcutNeedsCmdCtrl {
-        fr: "Ajoutez ⌘ ou ⌃.",
-        en: "Add ⌘ or ⌃.",
+    /// macOS 15+ refuses Option, or Option and Shift, as the only modifiers
+    /// (SPEC §7).
+    SettingsShortcutOptionOnly {
+        fr: "macOS refuse ⌥ ou ⌥⇧ seuls : ajoutez ⌘ ou ⌃.",
+        en: "macOS refuses ⌥ or ⌥⇧ alone. Add ⌘ or ⌃.",
     }
-    /// macOS 15+ refuses Option alone (SPEC §7).
-    SettingsShortcutNeedsCmdCtrlNotOption {
-        fr: "Ajoutez ⌘ ou ⌃ : macOS refuse ⌥ seul.",
-        en: "Add ⌘ or ⌃. macOS refuses ⌥ alone.",
-    }
+    /// Windows, until milestone C lifts the rule (SPEC §7).
     SettingsShortcutNeedsModifier {
         fr: "Ajoutez Ctrl, Alt ou Win.",
         en: "Add Ctrl, Alt or Win.",

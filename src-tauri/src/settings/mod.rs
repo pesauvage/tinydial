@@ -239,7 +239,7 @@ fn status_problem(status: &Status, platform: Platform, lang: Lang) -> Option<Str
     let fill = |text: Text, values: &[(&str, &str)]| messages::fill(text.in_lang(lang), values);
     match status {
         Status::Registered | Status::Unset => None,
-        Status::Invalid(ShortcutError::NeedsCmdOrCtrl) => Some(Text::SettingsShortcutNeedsCmdCtrl.in_lang(lang).into()),
+        Status::Invalid(ShortcutError::OptionOnly) => Some(Text::SettingsShortcutOptionOnly.in_lang(lang).into()),
         Status::Invalid(_) => Some(Text::SettingsShortcutInvalid.in_lang(lang).into()),
         Status::Conflict(other) => Some(fill(Text::SettingsShortcutTaken, &[("action", action_name(*other).in_lang(lang))])),
         Status::Refused(_) => Some(fill(Text::SettingsShortcutRefused, &[("os", os_name(platform))])),
@@ -247,12 +247,9 @@ fn status_problem(status: &Status, platform: Platform, lang: Lang) -> Option<Str
 }
 
 /// Why a typed combination is refused, in `lang`.
-fn capture_problem(error: &CaptureError, captured: &Captured, platform: Platform, lang: Lang) -> String {
+fn capture_problem(error: &CaptureError, lang: Lang) -> String {
     let text = match error {
-        CaptureError::Invalid(ShortcutError::NeedsCmdOrCtrl) if captured.option_only() => {
-            Text::SettingsShortcutNeedsCmdCtrlNotOption
-        }
-        CaptureError::Invalid(ShortcutError::NeedsCmdOrCtrl) => Text::SettingsShortcutNeedsCmdCtrl,
+        CaptureError::Invalid(ShortcutError::OptionOnly) => Text::SettingsShortcutOptionOnly,
         CaptureError::Invalid(ShortcutError::MediaKey(_)) => Text::SettingsShortcutMediaKey,
         CaptureError::Invalid(_) => Text::SettingsShortcutUnknownKey,
         CaptureError::NeedsModifier => Text::SettingsShortcutNeedsModifier,
@@ -260,7 +257,6 @@ fn capture_problem(error: &CaptureError, captured: &Captured, platform: Platform
             return messages::fill(Text::SettingsShortcutTaken.in_lang(lang), &[("action", action_name(*other).in_lang(lang))]);
         }
     };
-    let _ = platform;
     text.in_lang(lang).into()
 }
 
@@ -479,7 +475,7 @@ pub fn settings_set_shortcut(app: AppHandle, action: String, captured: Captured)
         Err(e) => {
             info!("shortcut {action} = \"{text}\" not kept: {e:?}");
             end_capture(&app);
-            Some(capture_problem(&e, &captured, platform, lang))
+            Some(capture_problem(&e, lang))
         }
         Ok(_) => {
             save(&app, |config| action.set_shortcut_text(&mut config.shortcuts, text.clone()));
@@ -800,7 +796,6 @@ mod tests {
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
     const MAC: Platform = Platform::MacOs;
-    const WIN: Platform = Platform::Windows;
 
     #[test]
     fn changes_are_applied_within_bounds() {
@@ -874,7 +869,7 @@ mod tests {
         let statuses = [
             status(Action::VolumeUp, "Ctrl+Alt+Cmd+Up", Status::Registered),
             status(Action::VolumeDown, "", Status::Unset),
-            status(Action::PlayPause, "Alt+Space", Status::Invalid(ShortcutError::NeedsCmdOrCtrl)),
+            status(Action::PlayPause, "Alt+Space", Status::Invalid(ShortcutError::OptionOnly)),
             status(Action::NextTrack, "Ctrl+Alt+Cmd+Up", Status::Conflict(Action::VolumeUp)),
             status(Action::PrevTrack, "Ctrl+Alt+Cmd+Left", Status::Refused("taken".into())),
         ];
@@ -883,7 +878,7 @@ mod tests {
         assert_eq!(views[0], ShortcutView { action: "volume_up", keys: Some(keys.clone()), problem: None });
         assert_eq!(views[1], ShortcutView { action: "volume_down", keys: None, problem: None });
         assert_eq!(views[2].keys, None);
-        assert_eq!(views[2].problem.as_deref(), Some("Ajoutez ⌘ ou ⌃."));
+        assert_eq!(views[2].problem.as_deref(), Some("macOS refuse ⌥ ou ⌥⇧ seuls : ajoutez ⌘ ou ⌃."));
         assert_eq!(views[3].keys, Some(keys));
         assert_eq!(views[3].problem.as_deref(), Some("Déjà utilisé par « Volume + »."));
         assert_eq!(
@@ -904,17 +899,12 @@ mod tests {
 
     #[test]
     fn capture_problems_say_what_to_do() {
-        let typed = |code: &str, alt: bool| Captured { code: code.into(), alt, ..Captured::default() };
-        let needs = CaptureError::Invalid(ShortcutError::NeedsCmdOrCtrl);
-        assert_eq!(capture_problem(&needs, &typed("KeyN", true), MAC, Lang::Fr), "Ajoutez ⌘ ou ⌃ : macOS refuse ⌥ seul.");
-        assert_eq!(capture_problem(&needs, &typed("KeyN", false), MAC, Lang::Fr), "Ajoutez ⌘ ou ⌃.");
-        assert_eq!(capture_problem(&CaptureError::NeedsModifier, &typed("KeyN", false), WIN, Lang::Fr), "Ajoutez Ctrl, Alt ou Win.");
-        assert_eq!(
-            capture_problem(&CaptureError::Taken(Action::PrevTrack), &typed("KeyN", false), MAC, Lang::Fr),
-            "Déjà utilisé par « Précédent »."
-        );
+        let option = CaptureError::Invalid(ShortcutError::OptionOnly);
+        assert_eq!(capture_problem(&option, Lang::Fr), "macOS refuse ⌥ ou ⌥⇧ seuls : ajoutez ⌘ ou ⌃.");
+        assert_eq!(capture_problem(&CaptureError::NeedsModifier, Lang::Fr), "Ajoutez Ctrl, Alt ou Win.");
+        assert_eq!(capture_problem(&CaptureError::Taken(Action::PrevTrack), Lang::Fr), "Déjà utilisé par « Précédent ».");
         let media = CaptureError::Invalid(ShortcutError::MediaKey("MediaPlayPause".into()));
-        assert_eq!(capture_problem(&media, &typed("MediaPlayPause", false), MAC, Lang::En), "Media keys aren't supported.");
+        assert_eq!(capture_problem(&media, Lang::En), "Media keys aren't supported.");
     }
 
     #[test]

@@ -142,10 +142,12 @@ pub enum ShortcutError {
     NotAModifier(String),
     /// A key name that is not recognised.
     UnknownKey(String),
-    /// Hardware media keys would need a keyboard hook on macOS (out of v1).
+    /// The keyboard's media keys are not shortcuts: they have their own
+    /// setting (G2, SPEC §7).
     MediaKey(String),
-    /// macOS 15+ refuses shortcuts without Cmd or Ctrl (SPEC §7).
-    NeedsCmdOrCtrl,
+    /// macOS 15+ refuses Option, or Option and Shift, as the only modifiers
+    /// (SPEC §7). Any other combination works, even a key alone.
+    OptionOnly,
 }
 
 impl fmt::Display for ShortcutError {
@@ -158,7 +160,7 @@ impl fmt::Display for ShortcutError {
             }
             ShortcutError::UnknownKey(key) => write!(f, "unknown key \"{key}\""),
             ShortcutError::MediaKey(key) => write!(f, "media key \"{key}\" is not supported"),
-            ShortcutError::NeedsCmdOrCtrl => f.write_str("macOS needs Cmd or Ctrl in the shortcut"),
+            ShortcutError::OptionOnly => f.write_str("macOS refuses Option or Option+Shift as the only modifiers"),
         }
     }
 }
@@ -192,8 +194,11 @@ pub fn parse(text: &str, platform: Platform) -> Result<Option<Shortcut>, Shortcu
         return Err(ShortcutError::MissingKey);
     }
     let code = parse_key(key)?;
-    if platform == Platform::MacOs && !modifiers.intersects(Modifiers::CONTROL | Modifiers::SUPER) {
-        return Err(ShortcutError::NeedsCmdOrCtrl);
+    if platform == Platform::MacOs
+        && modifiers.contains(Modifiers::ALT)
+        && !modifiers.intersects(Modifiers::CONTROL | Modifiers::SUPER)
+    {
+        return Err(ShortcutError::OptionOnly);
     }
     Ok(Some(Shortcut::new(Some(modifiers), code)))
 }
@@ -222,7 +227,8 @@ fn parse_key(name: &str) -> Result<Code, ShortcutError> {
 }
 
 /// Keys that the plugin catches with an event tap on macOS, which needs the
-/// Accessibility permission; SPEC §2 rules out any keyboard hook.
+/// Accessibility permission: they have their own setting instead
+/// ([`crate::media_keys`]).
 fn is_media_key(code: Code) -> bool {
     matches!(
         code,
@@ -254,14 +260,6 @@ pub struct Captured {
     pub meta: bool,
 }
 
-impl Captured {
-    /// Only Option held, with or without Shift: macOS 15+ refuses these,
-    /// and Settings says so (SPEC §7).
-    pub fn option_only(&self) -> bool {
-        self.alt && !self.ctrl && !self.meta
-    }
-}
-
 /// The config's text for a captured combination, modifiers first:
 /// `"Ctrl+Alt+Cmd+Up"`, `"Ctrl+Shift+A"`, `"Ctrl+Alt+Win+F13"`. Key names
 /// are those of `KeyboardEvent.code`, shortened where the config has a
@@ -286,7 +284,7 @@ pub fn captured_text(captured: &Captured, platform: Platform) -> String {
 /// Why Settings refuse a combination (it is not saved).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureError {
-    /// Not a usable shortcut (no Cmd or Ctrl on macOS, unknown key, media
+    /// Not a usable shortcut (Option alone on macOS, unknown key, media
     /// key…).
     Invalid(ShortcutError),
     /// Windows: without Ctrl, Alt or Win, the key would be caught in every
@@ -536,13 +534,15 @@ mod tests {
     }
 
     #[test]
-    fn macos_needs_cmd_or_ctrl() {
-        for text in ["Alt+Up", "Alt+Shift+Up", "Shift+F13", "F13"] {
-            assert_eq!(parse(text, MAC), Err(ShortcutError::NeedsCmdOrCtrl), "{text}");
+    fn macos_refuses_option_alone() {
+        for text in ["Alt+Up", "Alt+Shift+Up", "Option+F13"] {
+            assert_eq!(parse(text, MAC), Err(ShortcutError::OptionOnly), "{text}");
             assert!(parse(text, WIN).unwrap().is_some(), "{text} on Windows");
         }
-        assert!(parse("Cmd+Up", MAC).unwrap().is_some());
-        assert!(parse("Ctrl+Up", MAC).unwrap().is_some());
+        // Any other combination, even a key alone (SPEC §7, G2).
+        for text in ["F13", "Shift+F13", "Cmd+Up", "Ctrl+Up", "Alt+Cmd+Up", "Ctrl+Alt+Shift+Up", "F20"] {
+            assert!(parse(text, MAC).unwrap().is_some(), "{text}");
+        }
     }
 
     #[test]
@@ -621,10 +621,10 @@ mod tests {
         assert_eq!(
             statuses(&planned),
             [
-                (Action::VolumeUp, Some(Status::Invalid(ShortcutError::NeedsCmdOrCtrl))),
+                (Action::VolumeUp, Some(Status::Invalid(ShortcutError::OptionOnly))),
                 (Action::VolumeDown, Some(Status::Unset)),
                 (Action::PlayPause, Some(Status::Invalid(ShortcutError::UnknownKey("Upp".into())))),
-                (Action::NextTrack, Some(Status::Invalid(ShortcutError::NeedsCmdOrCtrl))),
+                (Action::NextTrack, Some(Status::Invalid(ShortcutError::OptionOnly))),
                 (Action::PrevTrack, Some(Status::Unset)),
                 (Action::Mute, None),
                 (Action::Shuffle, None),
@@ -680,17 +680,16 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_needs_cmd_or_ctrl_on_macos() {
+    fn a_capture_refuses_only_option_alone_on_macos() {
         let defaults = config::Shortcuts::defaults_for(MAC);
         let check = |code, mods| check_capture(&defaults, Action::NextTrack, &captured_text(&captured(code, mods), MAC), MAC);
-        assert_eq!(check("KeyN", "a"), Err(CaptureError::Invalid(ShortcutError::NeedsCmdOrCtrl)));
-        assert_eq!(check("KeyN", "as"), Err(CaptureError::Invalid(ShortcutError::NeedsCmdOrCtrl)));
-        assert_eq!(check("F13", ""), Err(CaptureError::Invalid(ShortcutError::NeedsCmdOrCtrl)));
+        assert_eq!(check("KeyN", "a"), Err(CaptureError::Invalid(ShortcutError::OptionOnly)));
+        assert_eq!(check("KeyN", "as"), Err(CaptureError::Invalid(ShortcutError::OptionOnly)));
+        assert!(check("F13", "").is_ok());
+        assert!(check("F13", "s").is_ok());
+        assert!(check("KeyN", "am").is_ok());
         assert!(check("KeyN", "m").is_ok());
         assert!(check("KeyN", "c").is_ok());
-        assert!(captured("KeyN", "as").option_only());
-        assert!(!captured("KeyN", "am").option_only());
-        assert!(!captured("KeyN", "s").option_only());
     }
 
     #[test]
