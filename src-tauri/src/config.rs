@@ -57,10 +57,10 @@ pub struct Config {
     pub sonos_enabled: bool,
     /// Sonos IPs typed by hand, for when discovery fails.
     pub sonos_hosts: Vec<String>,
-    pub spotify_api: SpotifyApi,
     /// The keyboard's media keys (G2, SPEC §7): off by default; on macOS
     /// they need the Accessibility permission.
     pub media_keys: bool,
+    pub spotify_api: SpotifyApi,
     pub shortcuts: Shortcuts,
 }
 
@@ -76,8 +76,8 @@ impl Default for Config {
             launch_at_login: None,
             sonos_enabled: true,
             sonos_hosts: Vec::new(),
-            spotify_api: SpotifyApi::default(),
             media_keys: false,
+            spotify_api: SpotifyApi::default(),
             shortcuts: Shortcuts::default(),
         }
     }
