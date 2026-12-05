@@ -70,6 +70,8 @@ use executor::{Command, Done, PlayerExecutor};
 /// What the controller's channel carries.
 enum Msg {
     Action(Action),
+    /// An action of a media key given to Tinydial.
+    KeyAction(Action),
     /// The menu's volume slider.
     SetVolume(u8),
     Done(Done),
@@ -124,6 +126,14 @@ impl Player {
     /// publishes it.
     pub fn route(&self) -> Arc<RouteCell> {
         Arc::clone(&self.route)
+    }
+
+    /// A media key given to Tinydial: its action goes to the target the
+    /// key was given for, without a second read when that one is fresh.
+    pub fn send_key(&self, action: Action) {
+        if self.tx.send(Msg::KeyAction(action)).is_err() {
+            error!("the player controller is gone, {action} dropped");
+        }
     }
 
     /// A media key found the route old: read the players again.
@@ -190,6 +200,7 @@ fn run<P: Port>(mut controller: Controller<P>, inbox: Receiver<Msg>) {
         };
         match msg {
             Ok(Msg::Action(action)) => controller.on_action(action, Instant::now()),
+            Ok(Msg::KeyAction(action)) => controller.on_key_action(action, Instant::now()),
             Ok(Msg::SetVolume(value)) => controller.on_set_volume(value, Instant::now()),
             Ok(Msg::Done(done)) => controller.on_done(done, Instant::now()),
             Ok(Msg::MenuOpened) => controller.on_menu_opened(Instant::now()),

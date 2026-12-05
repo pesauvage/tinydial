@@ -11,7 +11,7 @@ use tracing::{debug, info, warn};
 
 use crate::control::target::{no_target_message, select, Rule, Selection, Target};
 use crate::control::volume::{Effect, VolumeMachine, VolumeMode, BURST_GAP};
-use crate::media_keys::{Place, Route};
+use crate::media_keys::{Place, Route, FRESH};
 use crate::messages::{Lang, Text};
 use crate::osd::{OsdContent, OsdIcon, Shown};
 use crate::shortcuts::Action;
@@ -321,6 +321,9 @@ pub struct Controller<P> {
     /// the menu's line (SPEC §6).
     accessibility_missing: bool,
     route_shown: Option<Route>,
+    /// The header read in flight was asked by a media key: the key's action
+    /// follows, and must not wait behind a status read of the same target.
+    key_read: bool,
 }
 
 impl<P: Port> Controller<P> {
@@ -369,6 +372,7 @@ impl<P: Port> Controller<P> {
             paused_by_tinydial: None,
             accessibility_missing: false,
             route_shown: None,
+            key_read: false,
         }
     }
 
@@ -471,7 +475,28 @@ impl<P: Port> Controller<P> {
     pub fn on_route_wanted(&mut self, now: Instant) {
         self.now = now;
         debug!("media key: players read again");
+        self.key_read = true;
         self.refresh();
+    }
+
+    /// A media key given to Tinydial (SPEC §4 *Touches média du clavier*):
+    /// it was given for the header's target, as read at most [`FRESH`] ago
+    /// (read again for the key if older). The action goes there without a
+    /// second read of the players. Otherwise, as a shortcut's.
+    pub fn on_key_action(&mut self, action: Action, now: Instant) {
+        let fresh = self.read_at.is_some_and(|at| now.saturating_duration_since(at) <= FRESH);
+        let target = match &self.header {
+            Header::Target(target) if fresh && !self.choosing && self.locked_target(action, now).is_none() => target.clone(),
+            _ => return self.on_action(action, now),
+        };
+        self.now = now;
+        self.key_at = Some(now);
+        if self.watch.take().is_some() {
+            debug!("title wait dropped by {action}");
+        }
+        let age = self.read_at.map_or(0, |at| now.saturating_duration_since(at).as_millis());
+        info!("{action} → {} (media key: the target of the players read {age} ms ago)", self.name(&target));
+        self.dispatch(action, target);
     }
 
     /// The media keys are on and the permission is missing, or not anymore.
@@ -860,7 +885,14 @@ impl<P: Port> Controller<P> {
                     Some(s) => Header::Target(s.target.clone()),
                     None => Header::NoTarget(no_target),
                 };
+                // Read for a media key: its action comes next. The status of
+                // the same target is known already (polls): no read in front
+                // of the action's command.
+                let key_read = std::mem::take(&mut self.key_read);
                 match &selection {
+                    Some(s) if key_read && self.status.as_ref().is_some_and(|(t, _)| *t == s.target) => {
+                        self.refresh_done();
+                    }
                     Some(s) => self.read_status(&s.target),
                     None => {
                         self.status = None;
@@ -874,6 +906,7 @@ impl<P: Port> Controller<P> {
             }
             SnapshotPurpose::Action => {
                 self.choosing = false;
+                self.key_read = false;
                 self.schedule_poll();
                 let waiting = std::mem::take(&mut self.waiting);
                 let actions: Vec<String> = waiting.iter().map(Action::to_string).collect();
@@ -1675,6 +1708,45 @@ mod tests {
         t.commands();
         t.c.on_route_wanted(t.at(5_000));
         assert_eq!(t.commands(), [Command::Snapshot(SnapshotPurpose::Header)]);
+    }
+
+    /// The Arc plays, read at 520 ms, its status at 540 ms.
+    fn arc_playing() -> T {
+        let mut t = T::new(true);
+        t.c.start(t.t0);
+        t.done(Outcome::Discovered { result: Ok(1), asked: true, permission_hint: false }, 500);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 520);
+        t.done(arc_status(Transport::Playing, Some(45)), 540);
+        t.commands();
+        t
+    }
+
+    #[test]
+    fn a_media_key_drives_the_target_it_was_given_for() {
+        let mut t = arc_playing();
+        // Read 480 ms ago: no second read.
+        t.c.on_key_action(Action::PlayPause, t.at(1_000));
+        assert_eq!(t.commands(), [Command::PlayPause(arc())]);
+        // An older read: chosen again, as for a shortcut.
+        t.c.on_key_action(Action::NextTrack, t.at(5_000));
+        assert_eq!(t.commands(), [ACTION]);
+    }
+
+    #[test]
+    fn a_read_for_a_media_key_does_not_delay_its_command() {
+        let mut t = arc_playing();
+        t.c.on_route_wanted(t.at(10_000));
+        assert_eq!(t.commands(), [Command::Snapshot(SnapshotPurpose::Header)]);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 10_015);
+        assert!(t.commands().is_empty(), "the Arc's status is known: not read in front of the key's command");
+        t.c.on_key_action(Action::PlayPause, t.at(10_020));
+        assert_eq!(t.commands(), [Command::PlayPause(arc())]);
+        // Another target: its status is read, for the menu.
+        t.c.on_route_wanted(t.at(20_000));
+        t.commands();
+        let local = players(TransportState::Paused, LocalSpotify::Running { playing: true, track: None });
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, local), 20_015);
+        assert_eq!(t.commands(), [Command::Status(Target::LocalSpotify)]);
     }
 
     #[test]

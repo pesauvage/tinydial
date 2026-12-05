@@ -399,7 +399,7 @@ impl Sounds for AppOutlet {
 
 impl Outlet for AppOutlet {
     fn send(&self, action: Action) {
-        self.player.send(action);
+        self.player.send_key(action);
     }
 
     fn refresh(&self) {
