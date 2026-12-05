@@ -321,6 +321,12 @@ texts! {
         fr: "Autoriser l'accès au réseau local…",
         en: "Allow Local Network Access…",
     }
+    /// The media keys are on, the Accessibility permission is missing (G2):
+    /// opens System Settings → Privacy & Security → Accessibility.
+    AllowMediaKeys {
+        fr: "Autoriser Tinydial à utiliser les touches média…",
+        en: "Allow Tinydial to Use the Media Keys…",
+    }
     /// Also the bubble after Previous.
     Previous {
         fr: "Précédent",
@@ -593,9 +599,46 @@ texts! {
         fr: "Cette touche ne peut pas servir de raccourci.",
         en: "This key can't be used in a shortcut.",
     }
+    /// A media key typed in a field: they have their own switch (G2).
     SettingsShortcutMediaKey {
+        fr: "Les touches média ne sont pas des raccourcis : activez « Touches média du clavier » sous la liste.",
+        en: "Media keys aren't shortcuts: turn on “Keyboard media keys” below the list.",
+    }
+    /// Windows, until milestone C brings the media keys there.
+    SettingsShortcutMediaKeyWindows {
         fr: "Les touches multimédia ne sont pas prises en charge.",
         en: "Media keys aren't supported.",
+    }
+    /// The Shortcuts tab's switch, under the list (G2, SPEC §7).
+    SettingsMediaKeys {
+        fr: "Touches média du clavier",
+        en: "Keyboard media keys",
+    }
+    SettingsMediaKeysHint {
+        fr: "⏯, ⏭, ⏮, Couper le son et Volume ± pilotent la musique quand elle ne joue pas sur ce Mac (Sonos, Spotify Connect). Sinon, elles font comme d'habitude.",
+        en: "⏯, ⏭, ⏮, Mute and Volume ± control the music when it isn't playing on this Mac (Sonos, Spotify Connect). Otherwise they work as usual.",
+    }
+    /// Under the group: why macOS asks for the permission.
+    SettingsMediaKeysFoot {
+        fr: "macOS demande pour cela la permission Accessibilité. Tinydial ne lit que ces six touches, jamais le reste de ce que vous tapez.",
+        en: "macOS requires the Accessibility permission for this. Tinydial reads only these six keys, never anything else you type.",
+    }
+    SettingsMediaKeysPermission {
+        fr: "Autorisation Accessibilité",
+        en: "Accessibility permission",
+    }
+    SettingsMediaKeysPath {
+        fr: "Réglages Système → Confidentialité et sécurité → Accessibilité",
+        en: "System Settings → Privacy & Security → Accessibility",
+    }
+    /// After the path, while the permission is missing.
+    SettingsMediaKeysAdd {
+        fr: "Si Tinydial n'est pas dans la liste, ajoutez-le avec +. S'il y est déjà activé (après une mise à jour), retirez-le avec − puis ajoutez-le à nouveau.",
+        en: "If Tinydial isn't in the list, add it with +. If it's already turned on there (after an update), remove it with − and add it again.",
+    }
+    SettingsMediaKeysMissing {
+        fr: "Manquante",
+        en: "Missing",
     }
     /// Unreadable in `config.toml`.
     SettingsShortcutInvalid {

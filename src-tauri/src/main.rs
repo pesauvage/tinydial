@@ -6,6 +6,7 @@ mod config;
 mod control;
 mod dev;
 mod logging;
+mod media_keys;
 mod messages;
 mod osd;
 mod player;
@@ -30,6 +31,7 @@ use tauri::{App, AppHandle, Manager, RunEvent};
 use tracing::{error, info, warn};
 
 use config::ConfigStore;
+use media_keys::MediaKeys;
 use player::Player;
 use shortcuts::{ActionEvent, KeyState, ShortcutManager};
 use tray::TrayEvent;
@@ -103,6 +105,7 @@ fn main() {
                 let watcher = player.clone();
                 system::watch(move |event| watcher.system(event));
                 register_shortcuts(app, player.clone());
+                app.manage(MediaKeys::start(player, config.media_keys));
             }
             dev::start_if_requested(app.handle(), player.as_ref());
 
@@ -170,7 +173,7 @@ fn init_data(app: &App) -> PathBuf {
     let store = ConfigStore::load(data_dir.clone());
     let config = store.get();
     info!(
-        "config: volume_step={} osd={} (width {} pt, scroll {} pt/s, player name {}) sonos={} ({} manual hosts) spotify_api={}",
+        "config: volume_step={} osd={} (width {} pt, scroll {} pt/s, player name {}) sonos={} ({} manual hosts) spotify_api={} media_keys={}",
         config.volume_step,
         config.osd_enabled,
         config.osd_width,
@@ -178,7 +181,8 @@ fn init_data(app: &App) -> PathBuf {
         config.osd_show_player,
         config.sonos_enabled,
         config.sonos_hosts.len(),
-        config.spotify_api.enabled
+        config.spotify_api.enabled,
+        config.media_keys
     );
     app.manage(store);
     data_dir
@@ -229,6 +233,9 @@ fn on_tray_event(app: &AppHandle, player: Option<&Player>, log_path: &std::path:
             if let Some(player) = player {
                 player.menu_opened();
             }
+            if let Some(keys) = app.try_state::<MediaKeys>() {
+                keys.check();
+            }
         }
         TrayEvent::Command(action) => {
             info!("{action} from the menu");
@@ -248,8 +255,10 @@ fn on_tray_event(app: &AppHandle, player: Option<&Player>, log_path: &std::path:
         TrayEvent::AllowAutomation => open_with_default_app(tray::AUTOMATION_SETTINGS_URL.into()),
         #[cfg(target_os = "macos")]
         TrayEvent::AllowLocalNetwork => open_with_default_app(tray::LOCAL_NETWORK_SETTINGS_URL.into()),
+        #[cfg(target_os = "macos")]
+        TrayEvent::AllowMediaKeys => open_with_default_app(tray::ACCESSIBILITY_SETTINGS_URL.into()),
         #[cfg(not(target_os = "macos"))]
-        TrayEvent::AllowAutomation | TrayEvent::AllowLocalNetwork => {}
+        TrayEvent::AllowAutomation | TrayEvent::AllowLocalNetwork | TrayEvent::AllowMediaKeys => {}
         TrayEvent::Quit => {
             info!("quit requested from the menu");
             app.exit(0)

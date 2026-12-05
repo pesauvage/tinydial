@@ -58,6 +58,9 @@ pub struct Config {
     /// Sonos IPs typed by hand, for when discovery fails.
     pub sonos_hosts: Vec<String>,
     pub spotify_api: SpotifyApi,
+    /// The keyboard's media keys (G2, SPEC §7): off by default; on macOS
+    /// they need the Accessibility permission.
+    pub media_keys: bool,
     pub shortcuts: Shortcuts,
 }
 
@@ -74,6 +77,7 @@ impl Default for Config {
             sonos_enabled: true,
             sonos_hosts: Vec::new(),
             spotify_api: SpotifyApi::default(),
+            media_keys: false,
             shortcuts: Shortcuts::default(),
         }
     }
@@ -506,6 +510,7 @@ mod tests {
         assert!(!config.spotify_api.enabled);
         assert_eq!(config.spotify_api.client_id, "");
         assert_eq!(config.spotify_api.redirect_port, 8765);
+        assert!(!config.media_keys);
         assert_eq!(config.shortcuts, Shortcuts::defaults_for(Platform::CURRENT));
     }
 
@@ -707,6 +712,7 @@ mod tests {
                 client_id: "0123456789abcdef".into(),
                 redirect_port: 9000,
             },
+            media_keys: true,
             shortcuts: Shortcuts {
                 volume_up: String::new(),
                 mute: "Ctrl+Alt+Shift+M".into(),

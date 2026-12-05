@@ -439,7 +439,7 @@ mod tests {
 /// are ignored.
 /// - `view NAME`: a preset, among `playing`, `paused`, `searching`,
 ///   `noplayer`, `unreachable`, `tv`, `error`, `automation`, `localnet`,
-///   `muted` (G1);
+///   `muted` (G1), `mediakeys` (G2);
 /// - `volume N` or `volume none`: the target's volume;
 /// - `mute on|off`, `shuffle on|off|none`, `repeat on|off|none` (G1);
 /// - `track TITLE | ARTIST`, `track TITLE` or `track none`, `player NAME`:
@@ -492,6 +492,7 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
                 transport: Transport::Paused,
                 ..playing
             },
+            "mediakeys" => TrayView { accessibility_missing: true, ..playing },
             _ => return None,
         })
     };

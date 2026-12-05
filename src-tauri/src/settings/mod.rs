@@ -35,6 +35,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::autostart::{self, LoginItem};
 use crate::config::{self, Config, ConfigStore, Platform};
+use crate::media_keys::{MediaKeys, Permission};
 use crate::messages::{self, Lang, Text};
 use crate::player::{Player, SettingsChange, SonosView};
 use crate::shortcuts::label::Keys;
@@ -132,6 +133,15 @@ pub struct View {
     /// Where an invalid `config.toml` was moved at launch (SPEC §7).
     backup_path: Option<String>,
     limits: Limits,
+    /// The keyboard's media keys (G2); `None` on Windows until milestone C.
+    media_keys: Option<MediaKeysView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaKeysView {
+    enabled: bool,
+    permission: Permission,
 }
 
 #[derive(Debug, Serialize)]
@@ -250,6 +260,9 @@ fn status_problem(status: &Status, platform: Platform, lang: Lang) -> Option<Str
 fn capture_problem(error: &CaptureError, lang: Lang) -> String {
     let text = match error {
         CaptureError::Invalid(ShortcutError::OptionOnly) => Text::SettingsShortcutOptionOnly,
+        CaptureError::Invalid(ShortcutError::MediaKey(_)) if Platform::CURRENT == Platform::Windows => {
+            Text::SettingsShortcutMediaKeyWindows
+        }
         CaptureError::Invalid(ShortcutError::MediaKey(_)) => Text::SettingsShortcutMediaKey,
         CaptureError::Invalid(_) => Text::SettingsShortcutUnknownKey,
         CaptureError::NeedsModifier => Text::SettingsShortcutNeedsModifier,
@@ -312,6 +325,10 @@ fn view(app: &AppHandle) -> View {
         },
         backup_path: app.state::<ConfigStore>().backup_path().map(|p| p.display().to_string()),
         limits: LIMITS,
+        media_keys: (platform == Platform::MacOs).then(|| MediaKeysView {
+            enabled: config.media_keys,
+            permission: app.try_state::<MediaKeys>().map_or(Permission::Missing, |keys| keys.permission()),
+        }),
     }
 }
 
@@ -330,6 +347,7 @@ pub enum Change {
     /// The bubble group's « Valeurs par défaut ».
     BubbleDefaults,
     SonosEnabled(bool),
+    MediaKeys(bool),
 }
 
 /// Applies `change` to `config` (bounds are kept by the store).
@@ -348,6 +366,7 @@ pub fn apply(config: &mut Config, change: Change) {
             config.osd_scroll_speed = defaults.osd_scroll_speed;
         }
         Change::SonosEnabled(on) => config.sonos_enabled = on,
+        Change::MediaKeys(on) => config.media_keys = on,
     }
 }
 
@@ -357,7 +376,7 @@ fn controller_change(change: Change, config: &Config) -> Option<SettingsChange> 
         Change::VolumeStep(_) => Some(SettingsChange::VolumeStep(config.volume_step)),
         Change::SonosEnabled(on) => Some(SettingsChange::Sonos(on)),
         Change::OsdEnabled(_) | Change::BubbleDefaults => Some(SettingsChange::Republish),
-        Change::OsdShowPlayer(_) | Change::OsdWidth(_) | Change::OsdScrollSpeed(_) => None,
+        Change::OsdShowPlayer(_) | Change::OsdWidth(_) | Change::OsdScrollSpeed(_) | Change::MediaKeys(_) => None,
     }
 }
 
@@ -399,8 +418,13 @@ fn end_capture(app: &AppHandle) {
 
 // --- Commands ----------------------------------------------------------------
 
+/// Also when the window comes back to the front: the Accessibility
+/// permission may have changed meanwhile.
 #[tauri::command]
 pub fn settings_state(app: AppHandle) -> View {
+    if let Some(keys) = app.try_state::<MediaKeys>() {
+        keys.check();
+    }
     view(&app)
 }
 
@@ -411,6 +435,11 @@ pub fn settings_set(app: AppHandle, change: Change) -> View {
     info!("settings: {change:?} saved");
     if let Change::SonosEnabled(on) = change {
         app.state::<SettingsState>().sonos().enabled = on;
+    }
+    if let Change::MediaKeys(on) = change {
+        if let Some(keys) = app.try_state::<MediaKeys>() {
+            keys.set_enabled(on);
+        }
     }
     if let Some(change) = controller_change(change, &config) {
         tell_player(&app, change);
@@ -530,7 +559,8 @@ pub fn settings_rescan(app: AppHandle) {
     tell_player(&app, SettingsChange::Rescan);
 }
 
-/// `log`, `automation` or `localNetwork` (System Settings' pages).
+/// `log`, `automation`, `localNetwork` or `accessibility` (System
+/// Settings' pages).
 #[tauri::command]
 pub fn settings_open(app: AppHandle, what: String) {
     let data_dir = app.state::<ConfigStore>().dir().to_owned();
@@ -540,6 +570,11 @@ pub fn settings_open(app: AppHandle, what: String) {
         "automation" => crate::open_with_default_app(tray::AUTOMATION_SETTINGS_URL.into()),
         #[cfg(target_os = "macos")]
         "localNetwork" => crate::open_with_default_app(tray::LOCAL_NETWORK_SETTINGS_URL.into()),
+        "accessibility" => {
+            if let Some(keys) = app.try_state::<MediaKeys>() {
+                keys.request();
+            }
+        }
         other => warn!("settings: nothing to open for {other:?}"),
     }
 }
@@ -904,7 +939,10 @@ mod tests {
         assert_eq!(capture_problem(&CaptureError::NeedsModifier, Lang::Fr), "Ajoutez Ctrl, Alt ou Win.");
         assert_eq!(capture_problem(&CaptureError::Taken(Action::PrevTrack), Lang::Fr), "Déjà utilisé par « Précédent ».");
         let media = CaptureError::Invalid(ShortcutError::MediaKey("MediaPlayPause".into()));
-        assert_eq!(capture_problem(&media, Lang::En), "Media keys aren't supported.");
+        assert_eq!(
+            capture_problem(&media, Lang::En),
+            "Media keys aren't shortcuts: turn on “Keyboard media keys” below the list."
+        );
     }
 
     #[test]

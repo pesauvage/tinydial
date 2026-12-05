@@ -11,6 +11,7 @@ use tracing::{debug, info, warn};
 
 use crate::control::target::{no_target_message, select, Rule, Selection, Target};
 use crate::control::volume::{Effect, VolumeMachine, VolumeMode, BURST_GAP};
+use crate::media_keys::{Place, Route};
 use crate::messages::{Lang, Text};
 use crate::osd::{OsdContent, OsdIcon, Shown};
 use crate::shortcuts::Action;
@@ -82,6 +83,9 @@ pub trait Port {
     /// What Settings → Players shows of the Sonos (SPEC §7). Called when it
     /// changes.
     fn set_sonos(&mut self, _view: SonosView) {}
+    /// What the media keys need to know of the target (SPEC §4 *Touches
+    /// média du clavier*). Called when it changes.
+    fn set_route(&mut self, _route: Route) {}
 }
 
 /// A change made in Settings (SPEC §7), applied at once.
@@ -304,6 +308,19 @@ pub struct Controller<P> {
     /// give it back (SPEC §4 *Couper le son*). Memory only; forgotten as soon
     /// as the target's volume is seen above 0.
     mute_memory: HashMap<Target, u8>,
+    /// The header's target plays: chosen by rules 1–3 (SPEC §1) at the last
+    /// read, then as Play/Pause and the status reads say.
+    playing: bool,
+    /// When the players were last read (a snapshot), for the media keys.
+    read_at: Option<Instant>,
+    /// Tinydial paused this player, away from this Mac (a Sonos group, an
+    /// API device), at this time: ⏯ resumes it (SPEC §4 *Touches média du
+    /// clavier*). Forgotten as soon as anything plays.
+    paused_by_tinydial: Option<(Target, Instant)>,
+    /// The media keys are on, but the Accessibility permission is missing:
+    /// the menu's line (SPEC §6).
+    accessibility_missing: bool,
+    route_shown: Option<Route>,
 }
 
 impl<P: Port> Controller<P> {
@@ -347,6 +364,11 @@ impl<P: Port> Controller<P> {
             sonos_lines: Vec::new(),
             sonos_shown: None,
             mute_memory: HashMap::new(),
+            playing: false,
+            read_at: None,
+            paused_by_tinydial: None,
+            accessibility_missing: false,
+            route_shown: None,
         }
     }
 
@@ -440,6 +462,22 @@ impl<P: Port> Controller<P> {
                 }
             }
         }
+        self.publish();
+    }
+
+    /// A media key found the players' state old: read them again (SPEC §4
+    /// *Touches média du clavier*, *État frais*). The key waits for the
+    /// route this publishes.
+    pub fn on_route_wanted(&mut self, now: Instant) {
+        self.now = now;
+        debug!("media key: players read again");
+        self.refresh();
+    }
+
+    /// The media keys are on and the permission is missing, or not anymore.
+    pub fn on_accessibility_missing(&mut self, missing: bool, now: Instant) {
+        self.now = now;
+        self.accessibility_missing = missing;
         self.publish();
     }
 
@@ -645,6 +683,14 @@ impl<P: Port> Controller<P> {
                     if let Some((_, status)) = self.status.as_mut().filter(|(t, _)| *t == target) {
                         status.transport = transport;
                     }
+                    if matches!(&self.header, Header::Target(t) if *t == target) {
+                        self.playing = toggled == Toggled::Playing;
+                    }
+                    self.paused_by_tinydial = match (toggled, &target) {
+                        (Toggled::Paused, Target::Sonos(_) | Target::SpotifyApi(_)) => Some((target.clone(), now)),
+                        (Toggled::Paused, Target::LocalSpotify) => self.paused_by_tinydial.take(),
+                        (Toggled::Playing, _) => None,
+                    };
                     self.schedule_poll();
                     let logged = text.in_lang(Lang::En);
                     info!("play_pause on {}: {logged} in {took} ms{}", self.name(&target), self.since_key());
@@ -795,6 +841,11 @@ impl<P: Port> Controller<P> {
         self.sonos_lines = sonos_lines(&snapshot.players.sonos, &snapshot.hosts);
         let selection = select(&snapshot.players, self.last.as_ref());
         let no_target = no_target_message(&snapshot.players);
+        self.read_at = Some(self.now);
+        self.playing = selection.as_ref().is_some_and(|s| s.rule.number() <= 3);
+        if self.playing {
+            self.paused_by_tinydial = None;
+        }
         match purpose {
             SnapshotPurpose::Header => {
                 self.refreshing = false;
@@ -940,6 +991,16 @@ impl<P: Port> Controller<P> {
                 }
                 if let Some(volume) = status.volume {
                     self.on_polled(target.clone(), Ok(volume));
+                }
+                if matches!(&self.header, Header::Target(t) if *t == target) {
+                    match status.transport {
+                        Transport::Playing => {
+                            self.playing = true;
+                            self.paused_by_tinydial = None;
+                        }
+                        Transport::Paused => self.playing = false,
+                        Transport::Unknown | Transport::NoControls => {}
+                    }
                 }
                 if let Some((_, shown)) = self.status.as_mut().filter(|(t, _)| *t == target) {
                     shown.transport = status.transport;
@@ -1292,7 +1353,26 @@ impl<P: Port> Controller<P> {
             error: self.last_error.clone(),
             automation_denied: self.automation_denied,
             local_network_denied: self.local_network_denied,
+            accessibility_missing: self.accessibility_missing,
         }
+    }
+
+    /// What the media keys need to know of the header's target.
+    fn route(&self) -> Route {
+        let target = match &self.header {
+            Header::Target(target) => Some(target),
+            Header::Searching | Header::NoTarget(_) => None,
+        };
+        let place = target.map(|t| match t {
+            Target::LocalSpotify => Place::SpotifyApp,
+            Target::Sonos(_) | Target::SpotifyApi(_) => Place::Away,
+        });
+        let paused_by_tinydial = self
+            .paused_by_tinydial
+            .as_ref()
+            .filter(|(paused, _)| Some(paused) == target && !self.playing)
+            .map(|(_, at)| *at);
+        Route { place, playing: target.is_some() && self.playing, paused_by_tinydial, read_at: self.read_at }
     }
 
     /// What Settings shows of the Sonos.
@@ -1309,6 +1389,11 @@ impl<P: Port> Controller<P> {
     /// Sends the tray's view to the port when it changed, and Settings' view
     /// of the Sonos.
     fn publish(&mut self) {
+        let route = self.route();
+        if self.route_shown != Some(route) {
+            self.route_shown = Some(route);
+            self.port.set_route(route);
+        }
         let sonos = self.sonos_view();
         if self.sonos_shown.as_ref() != Some(&sonos) {
             self.sonos_shown = Some(sonos.clone());
@@ -1363,6 +1448,7 @@ mod tests {
         osd_off: bool,
         sonos: Option<SonosView>,
         successes: usize,
+        route: Option<Route>,
     }
 
     impl Port for FakePort {
@@ -1396,6 +1482,9 @@ mod tests {
         }
         fn set_sonos(&mut self, view: SonosView) {
             self.sonos = Some(view);
+        }
+        fn set_route(&mut self, route: Route) {
+            self.route = Some(route);
         }
     }
 
@@ -1509,6 +1598,93 @@ mod tests {
         assert_eq!(view.track.map(|t| t.title).as_deref(), Some("Les Nuits de juillet"));
         assert!(t.shown().is_empty(), "nothing on screen without an action");
         assert!(t.c.last.is_none(), "the header does not set the last target");
+    }
+
+    fn route(t: &mut T) -> Route {
+        t.c.port().route.expect("a route is published")
+    }
+
+    #[test]
+    fn media_keys_see_where_the_target_plays() {
+        let mut t = T::new(true);
+        t.c.start(t.t0);
+        assert_eq!(route(&mut t), Route::default(), "searching: no player yet");
+        t.done(Outcome::Discovered { result: Ok(1), asked: true, permission_hint: false }, 500);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 520);
+        let r = route(&mut t);
+        assert_eq!((r.place, r.playing, r.read_at), (Some(Place::Away), true, Some(t.at(520))));
+        // Paused from a phone: the status read says so.
+        t.done(arc_status(Transport::Paused, Some(45)), 540);
+        assert!(!route(&mut t).playing);
+        // The local app plays: where, Core Audio tells at the key press.
+        let local = players(TransportState::Paused, LocalSpotify::Running { playing: true, track: None });
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, local), 20_000);
+        let r = route(&mut t);
+        assert_eq!((r.place, r.playing, r.read_at), (Some(Place::SpotifyApp), true, Some(t.at(20_000))));
+        // No player: the keys stay with the system.
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, Snapshot::default()), 40_000);
+        assert_eq!(route(&mut t).place, None);
+    }
+
+    #[test]
+    fn a_pause_made_by_tinydial_lets_play_pause_resume_it() {
+        let mut t = T::new(true);
+        t.c.start(t.t0);
+        t.done(Outcome::Discovered { result: Ok(1), asked: true, permission_hint: false }, 500);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 520);
+        t.done(arc_status(Transport::Playing, Some(45)), 540);
+        t.press(Action::PlayPause, 1_000);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Action, players(TransportState::Playing, LocalSpotify::NotRunning)), 1_015);
+        t.done(Outcome::PlayPaused(arc(), Ok(Toggled::Paused)), 1_060);
+        let r = route(&mut t);
+        assert_eq!((r.playing, r.paused_by_tinydial), (false, Some(t.at(1_060))));
+        // Still paused at the next read: kept.
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Paused, LocalSpotify::NotRunning)), 20_000);
+        assert_eq!(route(&mut t).paused_by_tinydial, Some(t.at(1_060)));
+        // Started again from a phone: forgotten.
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 40_000);
+        let r = route(&mut t);
+        assert_eq!((r.playing, r.paused_by_tinydial), (true, None));
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Paused, LocalSpotify::NotRunning)), 60_000);
+        assert_eq!(route(&mut t).paused_by_tinydial, None);
+    }
+
+    #[test]
+    fn a_pause_of_the_local_app_is_no_exception() {
+        // It may play on this Mac: ⏯ stays with the system, which sends it
+        // to Spotify anyway.
+        let mut t = T::new(false);
+        t.c.start(t.t0);
+        let local = |playing| players(TransportState::Paused, LocalSpotify::Running { playing, track: None });
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, local(true)), 20);
+        t.press(Action::PlayPause, 1_000);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Action, local(true)), 1_015);
+        t.done(Outcome::PlayPaused(Target::LocalSpotify, Ok(Toggled::Paused)), 1_400);
+        let r = route(&mut t);
+        assert_eq!((r.place, r.playing, r.paused_by_tinydial), (Some(Place::SpotifyApp), false, None));
+    }
+
+    #[test]
+    fn a_media_key_reads_the_players_again() {
+        let mut t = T::new(false);
+        t.c.start(t.t0);
+        assert_eq!(t.commands(), [Command::Snapshot(SnapshotPurpose::Header)]);
+        t.c.on_route_wanted(t.at(10));
+        assert!(t.commands().is_empty(), "the read in flight answers");
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, Snapshot::default()), 20);
+        t.commands();
+        t.c.on_route_wanted(t.at(5_000));
+        assert_eq!(t.commands(), [Command::Snapshot(SnapshotPurpose::Header)]);
+    }
+
+    #[test]
+    fn the_menu_asks_for_the_media_keys_permission() {
+        let mut t = T::new(false);
+        t.c.start(t.t0);
+        t.c.on_accessibility_missing(true, t.at(10));
+        assert!(t.c.port().view.as_ref().unwrap().accessibility_missing);
+        t.c.on_accessibility_missing(false, t.at(20));
+        assert!(!t.c.port().view.as_ref().unwrap().accessibility_missing);
     }
 
     #[test]
