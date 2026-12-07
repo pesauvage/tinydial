@@ -376,6 +376,25 @@ pub enum Permission {
     None,
 }
 
+/// The first macOS whose System Settings list the permission under « Device
+/// Control and Data Access » instead of « Accessibility » (seen on 27.2).
+const DEVICE_CONTROL_SINCE: isize = 27;
+
+/// Whether System Settings name the permission's list « Device Control and
+/// Data Access » on macOS `major`.
+fn names_device_control(major: isize) -> bool {
+    major >= DEVICE_CONTROL_SINCE
+}
+
+/// Whether this Mac's System Settings name the list « Device Control and
+/// Data Access » (Settings show the matching path).
+pub fn device_control_list() -> bool {
+    #[cfg(target_os = "macos")]
+    return names_device_control(macos::major_version());
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// The real outlet: the player controller and Core Audio.
 struct AppOutlet {
     player: Player,
@@ -511,6 +530,13 @@ mod tests {
         assert_eq!(decode((16 << 16) | 0x0C00), None);
         // The trackpad's clicks come with subtype 7 and data1 = 1.
         assert_eq!(decode(1), None);
+    }
+
+    #[test]
+    fn macos_27_renames_the_accessibility_list() {
+        assert!(!names_device_control(26));
+        assert!(names_device_control(27));
+        assert!(names_device_control(28));
     }
 
     #[test]

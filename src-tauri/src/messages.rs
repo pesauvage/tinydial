@@ -620,16 +620,23 @@ texts! {
     }
     /// Under the group: why macOS asks for the permission.
     SettingsMediaKeysFoot {
-        fr: "macOS demande pour cela la permission Accessibilité. Tinydial ne lit que ces six touches, jamais le reste de ce que vous tapez.",
-        en: "macOS requires the Accessibility permission for this. Tinydial reads only these six keys, never anything else you type.",
+        fr: "macOS demande pour cela une autorisation. Tinydial ne lit que ces six touches, jamais le reste de ce que vous tapez.",
+        en: "macOS asks for a permission for this. Tinydial reads only these six keys, never anything else you type.",
     }
     SettingsMediaKeysPermission {
-        fr: "Autorisation Accessibilité",
-        en: "Accessibility permission",
+        fr: "Autorisation de lire les touches média",
+        en: "Permission to read the media keys",
     }
+    /// macOS 26: the list's name.
     SettingsMediaKeysPath {
         fr: "Réglages Système → Confidentialité et sécurité → Accessibilité",
         en: "System Settings → Privacy & Security → Accessibility",
+    }
+    /// macOS 27 renamed the list (same key, `ACCESSIBILITY`, in System
+    /// Settings' strings).
+    SettingsMediaKeysPathDeviceControl {
+        fr: "Réglages Système → Confidentialité et sécurité → Contrôle de l'appareil et accès aux données",
+        en: "System Settings → Privacy & Security → Device Control and Data Access",
     }
     /// After the path, while the permission is missing.
     SettingsMediaKeysAdd {

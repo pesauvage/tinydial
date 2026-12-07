@@ -157,14 +157,15 @@ function shortcutsTab() {
 }
 
 // The keyboard's media keys (G2): a switch, and while it is on, the
-// Accessibility permission, like the Automation row of the Players tab.
+// Accessibility permission (« Device Control and Data Access » since macOS
+// 27), like the Automation row of the Players tab.
 function mediaKeysGroup() {
   const m = S.mediaKeys;
   if (!m) return "";
   const rows = [row(label(t("SettingsMediaKeys"), esc(t("SettingsMediaKeysHint"))) + switchButton("mediaKeys", m.enabled, t("SettingsMediaKeys")))];
   if (m.enabled && m.permission !== "none") {
     const granted = m.permission === "granted";
-    const hint = esc(t("SettingsMediaKeysPath")) + (granted ? "" : `<br>${esc(t("SettingsMediaKeysAdd"))}`);
+    const hint = esc(t(m.deviceControl ? "SettingsMediaKeysPathDeviceControl" : "SettingsMediaKeysPath")) + (granted ? "" : `<br>${esc(t("SettingsMediaKeysAdd"))}`);
     const value = granted
       ? `<span class="value ok">${icon("i-check")}${esc(t("SettingsAutomationGranted"))}</span>`
       : `<span class="value bad">${icon("i-warn")}${esc(t("SettingsMediaKeysMissing"))}</span>${button("allowMediaKeys", t("SettingsAllow"))}`;

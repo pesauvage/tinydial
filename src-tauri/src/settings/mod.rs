@@ -35,7 +35,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::autostart::{self, LoginItem};
 use crate::config::{self, Config, ConfigStore, Platform};
-use crate::media_keys::{MediaKeys, Permission};
+use crate::media_keys::{self, MediaKeys, Permission};
 use crate::messages::{self, Lang, Text};
 use crate::player::{Player, SettingsChange, SonosView};
 use crate::shortcuts::label::Keys;
@@ -142,6 +142,9 @@ pub struct View {
 struct MediaKeysView {
     enabled: bool,
     permission: Permission,
+    /// macOS 27+: System Settings call the list « Device Control and Data
+    /// Access », not « Accessibility ».
+    device_control: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -328,6 +331,7 @@ fn view(app: &AppHandle) -> View {
         media_keys: (platform == Platform::MacOs).then(|| MediaKeysView {
             enabled: config.media_keys,
             permission: app.try_state::<MediaKeys>().map_or(Permission::Missing, |keys| keys.permission()),
+            device_control: media_keys::device_control_list(),
         }),
     }
 }

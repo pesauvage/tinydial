@@ -32,7 +32,7 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventMask, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy,
     CGEventType,
 };
-use objc2_foundation::{NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSString};
+use objc2_foundation::{NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSProcessInfo, NSString};
 use tracing::{debug, error, info, warn};
 
 /// `NX_SYSDEFINED`: the media keys, among other system events.
@@ -55,6 +55,11 @@ extern "C" {
 pub fn trusted() -> bool {
     // SAFETY: no arguments; asks TCC.
     unsafe { AXIsProcessTrusted() != 0 }
+}
+
+/// The running macOS's major version (27 for 27.2).
+pub fn major_version() -> isize {
+    NSProcessInfo::processInfo().operatingSystemVersion().majorVersion
 }
 
 /// The run loop of the tap's thread. `CFRunLoopStop` and
