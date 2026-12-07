@@ -205,24 +205,51 @@ fn run(shared: Arc<Shared>) {
             }
         }
         report(&mut blocked, !permitted);
-        match (&tap, permitted) {
-            (None, true) => tap = Installed::new(&shared, &run_loop),
-            (Some(_), false) => {
+        let running = tap.as_ref().map(|installed| CGEvent::tap_is_enabled(&installed.port));
+        match next_move(permitted, running) {
+            Move::Install => tap = Installed::new(&shared, &run_loop),
+            Move::Remove => {
                 if let Some(installed) = tap.take() {
                     installed.remove();
                 }
                 warn!("media keys: Accessibility permission removed, tap removed");
             }
-            (Some(installed), true) if !CGEvent::tap_is_enabled(&installed.port) => {
-                CGEvent::tap_enable(&installed.port, true);
-                info!("media keys: tap enabled again");
+            Move::Enable => {
+                if let Some(installed) = &tap {
+                    CGEvent::tap_enable(&installed.port, true);
+                    info!("media keys: tap enabled again");
+                }
             }
-            _ => {}
+            Move::Keep => {}
         }
         let every = if tap.is_some() { GUARD_EVERY } else { WAIT_EVERY };
         // SAFETY: a Core Foundation constant.
         let mode = unsafe { kCFRunLoopDefaultMode };
         CFRunLoop::run_in_mode(mode, every, false);
+    }
+}
+
+/// What the tap's thread does once it has checked the permission, the
+/// switch being on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    Install,
+    /// The permission is gone: an active tap left running could freeze the
+    /// keyboard and the mouse (module doc).
+    Remove,
+    /// The system disabled the tap (timeout, user input) and the
+    /// permission is still there.
+    Enable,
+    Keep,
+}
+
+/// `tap`: none installed, or whether the installed one is enabled.
+fn next_move(permitted: bool, tap: Option<bool>) -> Move {
+    match (permitted, tap) {
+        (true, None) => Move::Install,
+        (false, Some(_)) => Move::Remove,
+        (true, Some(false)) => Move::Enable,
+        (true, Some(true)) | (false, None) => Move::Keep,
     }
 }
 
@@ -449,6 +476,24 @@ mod tests {
     fn reads_the_audio_processes() {
         // Whatever plays, the read works and never counts Tinydial itself.
         let _ = outputs();
+    }
+
+    #[test]
+    fn the_tap_follows_the_permission() {
+        assert_eq!(next_move(true, None), Move::Install);
+        assert_eq!(next_move(true, Some(true)), Move::Keep);
+        assert_eq!(next_move(false, None), Move::Keep);
+    }
+
+    #[test]
+    fn a_removed_permission_removes_the_tap_even_disabled() {
+        assert_eq!(next_move(false, Some(true)), Move::Remove);
+        assert_eq!(next_move(false, Some(false)), Move::Remove);
+    }
+
+    #[test]
+    fn a_tap_disabled_by_the_system_is_enabled_again_while_permitted() {
+        assert_eq!(next_move(true, Some(false)), Move::Enable);
     }
 
     #[test]
