@@ -259,6 +259,10 @@ impl PlayMode {
 /// (« Play mode not supported »).
 const UPNP_PLAY_MODE_NOT_SUPPORTED: u32 = 712;
 
+/// UPnP « Transition not available »: also what a group member answers to a
+/// group command, but on a radio, `Seek` and `Previous` (SPEC §4).
+const UPNP_TRANSITION_NOT_AVAILABLE: u32 = 701;
+
 #[derive(Debug)]
 pub enum SonosError {
     /// No reply within 2 s, connection refused or reset, no route…
@@ -286,6 +290,13 @@ pub enum SonosError {
     },
     /// Transport command on a TV or line-in input.
     UnsupportedSource(Source),
+    /// The source refused the command: `SetPlayMode` (UPnP 712), or `Seek`
+    /// and `Previous` on a radio (UPnP 701).
+    Refused {
+        action: &'static str,
+        code: u32,
+        source: Source,
+    },
     /// The SSDP request could not be sent.
     Discovery(std::io::Error),
     /// The HTTP client could not be built.
@@ -298,7 +309,7 @@ impl SonosError {
         match self {
             Self::Unreachable { .. } | Self::Discovery(_) | Self::Init(_) => Text::SonosUnreachable.get(),
             Self::Upnp { .. } | Self::BadResponse { .. } => Text::SonosActionFailed.get(),
-            Self::UnsupportedSource(_) => Text::SonosUnsupportedSource.get(),
+            Self::UnsupportedSource(_) | Self::Refused { .. } => Text::SonosUnsupportedSource.get(),
         }
     }
 
@@ -349,6 +360,9 @@ impl fmt::Display for SonosError {
             }
             Self::UnsupportedSource(source) => {
                 write!(f, "transport command on a {source:?} source")
+            }
+            Self::Refused { action, code, source } => {
+                write!(f, "{action} refused (UPnP {code}) on a {source:?} source")
             }
             Self::Discovery(e) => write!(f, "SSDP search failed: {e}"),
             Self::Init(e) => write!(f, "cannot build the HTTP client: {e}"),
@@ -646,8 +660,8 @@ impl Sonos {
         let sent = self.call(&group.coordinator, Service::AvTransport, "SetPlayMode", &[("NewPlayMode", mode.to_upnp())]);
         match sent {
             Ok(_) => Ok(mode),
-            Err(SonosError::Upnp { code: Some(UPNP_PLAY_MODE_NOT_SUPPORTED), .. }) => {
-                Err(SonosError::UnsupportedSource(source))
+            Err(SonosError::Upnp { action, code: Some(code @ UPNP_PLAY_MODE_NOT_SUPPORTED), .. }) => {
+                Err(SonosError::Refused { action, code, source })
             }
             Err(e) => Err(e),
         }
@@ -674,27 +688,37 @@ impl Sonos {
     }
 
     /// Restarts the track past 3 s, otherwise goes to the previous track:
-    /// Sonos's `Previous` always changes track.
+    /// Sonos's `Previous` always changes track. A radio has neither (UPnP
+    /// 701): the source refuses it, as the TV input does (SPEC §4).
     pub fn previous(&self, group: &Group) -> Result<Previous, SonosError> {
-        self.check_transport_source(group)?;
+        let source = self.check_transport_source(group)?;
         let (position, _) = self.position(group)?;
         let target = &group.coordinator;
         let outcome = previous_action(position);
-        match outcome {
+        let sent = match outcome {
             Previous::Restart => self.call(
                 target,
                 Service::AvTransport,
                 "Seek",
                 &[("Unit", "REL_TIME"), ("Target", "0:00:00")],
-            )?,
-            Previous::PreviousTrack => self.call(target, Service::AvTransport, "Previous", &[])?,
+            ),
+            Previous::PreviousTrack => self.call(target, Service::AvTransport, "Previous", &[]),
         };
-        Ok(outcome)
+        match sent {
+            Ok(_) => Ok(outcome),
+            Err(SonosError::Upnp { action, code: Some(code @ UPNP_TRANSITION_NOT_AVAILABLE), .. })
+                if source == Source::Stream =>
+            {
+                Err(SonosError::Refused { action, code, source })
+            }
+            Err(e) => Err(e),
+        }
     }
 
-    fn check_transport_source(&self, group: &Group) -> Result<(), SonosError> {
+    /// The source, unless it is the TV or line-in input.
+    fn check_transport_source(&self, group: &Group) -> Result<Source, SonosError> {
         match self.source(group)? {
-            source if source.supports_transport() => Ok(()),
+            source if source.supports_transport() => Ok(source),
             source => Err(SonosError::UnsupportedSource(source)),
         }
     }
@@ -835,6 +859,11 @@ mod tests {
 
         let tv = SonosError::UnsupportedSource(Source::Tv);
         assert_eq!(tv.user_message(), "Action non disponible sur cette source");
+
+        let refused = SonosError::Refused { action: "SetPlayMode", code: 712, source: Source::Stream };
+        assert_eq!(refused.user_message(), "Action non disponible sur cette source");
+        assert_eq!(refused.to_string(), "SetPlayMode refused (UPnP 712) on a Stream source");
+        assert!(!refused.is_unreachable());
     }
 
     #[test]
@@ -1081,6 +1110,44 @@ mod tests {
         let err = sonos.next(&group).unwrap_err();
         assert!(matches!(err, SonosError::UnsupportedSource(Source::Tv)), "{err:?}");
         assert_eq!(err.user_message(), "Action non disponible sur cette source");
+    }
+
+    /// A group on `uri`, whose answers come in turn: `GetMediaInfo`,
+    /// `GetPositionInfo` at `rel_time`, then a UPnP 701 fault.
+    fn previous_refused(uri: &str, rel_time: &str) -> SonosError {
+        let media = envelope(&format!(
+            "<u:GetMediaInfoResponse xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">\
+             <CurrentURI>{uri}</CurrentURI></u:GetMediaInfoResponse>"
+        ));
+        let position = envelope(&format!(
+            "<u:GetPositionInfoResponse xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">\
+             <Track>1</Track><TrackMetaData></TrackMetaData><RelTime>{rel_time}</RelTime>\
+             </u:GetPositionInfoResponse>"
+        ));
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let host = fake::serve_sequence(vec![
+            ("200 OK", leak(media)),
+            ("200 OK", leak(position)),
+            ("500 Internal Server Error", include_str!("fixtures/fault_701_not_coordinator.xml")),
+        ]);
+        let group = known_group([host, dead_host()]);
+        Sonos::new(&[]).unwrap().previous(&group).unwrap_err()
+    }
+
+    #[test]
+    fn previous_on_a_radio_is_refused_by_the_source() {
+        let radio = "x-sonosapi-radio:sonos%3a154250?sid=303&amp;flags=8296&amp;sn=8";
+        let err = previous_refused(radio, "0:01:05");
+        assert!(matches!(&err, SonosError::Refused { action: "Seek", code: 701, source: Source::Stream }), "{err:?}");
+        assert_eq!(err.user_message(), "Action non disponible sur cette source", "as for the TV input");
+        assert_eq!(err.to_string(), "Seek refused (UPnP 701) on a Stream source");
+        let err = previous_refused(radio, "0:00:01");
+        assert!(matches!(&err, SonosError::Refused { action: "Previous", code: 701, .. }), "{err:?}");
+
+        // The queue: a 701 is what a former coordinator answers, kept as is.
+        let err = previous_refused("x-rincon-queue:RINCON_000E58A0000101400#0", "0:01:05");
+        assert!(matches!(&err, SonosError::Upnp { code: Some(701), .. }), "{err:?}");
+        assert_eq!(err.user_message(), "Action impossible sur cette enceinte");
     }
 
     #[test]
