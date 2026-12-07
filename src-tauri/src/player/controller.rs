@@ -749,8 +749,12 @@ impl<P: Port> Controller<P> {
                 } else {
                     debug!("sonos discovery failed again{hint}: {}", f.detail);
                 }
-                self.local_network_denied = permission_hint;
-                self.set_error(&f.message, true);
+                // No error line: the header says it when nothing else can
+                // be controlled (choice of the user, 07/12/2026).
+                if self.local_network_denied != permission_hint {
+                    self.local_network_denied = permission_hint;
+                    self.publish();
+                }
             }
         }
         // For the header: at startup, when the Sonos come or go, and after a
@@ -1795,19 +1799,25 @@ mod tests {
     }
 
     #[test]
-    fn a_working_discovery_clears_its_own_error_only() {
+    fn background_failures_leave_no_error_line() {
         let mut t = T::new(true);
-        let f = Failure::new("Sonos injoignable", "no route");
-        t.done(Outcome::Discovered { result: Err(f), asked: true, permission_hint: false }, 0);
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
-        t.done(Outcome::Discovered { result: Ok(1), asked: true, permission_hint: false }, 100);
-        assert_eq!(t.c.port().error, None);
-        // An action's error stays until an action succeeds.
+        t.done(Outcome::Discovered { result: lost(), asked: true, permission_hint: false }, 0);
+        assert_eq!(t.c.port().error, None, "the header says it (choice of the user, 07/12/2026)");
+        // An action that cannot reach the Sonos: its error line goes with
+        // the next discovery that works.
         t.press(Action::PlayPause, 200);
         t.done(Outcome::Snapshot(SnapshotPurpose::Action, players(TransportState::Playing, LocalSpotify::NotRunning)), 215);
-        let f = Failure::new("Action impossible sur cette enceinte", "UPnP 701");
+        let Err(f) = lost() else { unreachable!() };
         t.done(Outcome::PlayPaused(arc(), Err(f)), 260);
+        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
         t.done(Outcome::Discovered { result: Ok(1), asked: true, permission_hint: false }, 900);
+        assert_eq!(t.c.port().error, None);
+        // Another action's error stays until an action succeeds.
+        t.press(Action::PlayPause, 1000);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Action, players(TransportState::Playing, LocalSpotify::NotRunning)), 1015);
+        let f = Failure::new("Action impossible sur cette enceinte", "UPnP 701");
+        t.done(Outcome::PlayPaused(arc(), Err(f)), 1060);
+        t.done(Outcome::Discovered { result: Ok(1), asked: true, permission_hint: false }, 1900);
         assert_eq!(t.c.port().error.as_deref(), Some("Action impossible sur cette enceinte"));
     }
 
@@ -1818,7 +1828,8 @@ mod tests {
         t.commands();
         let f = Failure::new("Sonos injoignable", "SSDP search failed: No route to host");
         t.done(Outcome::Discovered { result: Err(f.clone()), asked: true, permission_hint: true }, 10);
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
+        assert_eq!(t.c.port().error, None);
+        assert!(t.c.port().view.as_ref().is_some_and(|v| v.local_network_denied), "the permission line stays");
         assert_eq!(t.c.deadline_except_poll(), Some(t.at(10) + DISCOVERY_RETRY[0]));
         assert_eq!(t.commands(), [Command::Snapshot(SnapshotPurpose::Header)]);
         t.tick(5010);
@@ -1970,7 +1981,7 @@ mod tests {
         t.done(discovered(lost(), false), 3000);
         assert_eq!(t.commands(), [Command::Snapshot(SnapshotPurpose::Header)]);
         assert_eq!(t.c.deadline_except_poll(), Some(t.at(8000)));
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
+        assert_eq!(t.c.port().error, None, "no error line: the header says it");
     }
 
     const HEADER: Command = Command::Snapshot(SnapshotPurpose::Header);
@@ -2075,13 +2086,11 @@ mod tests {
         t.tick(5_010);
         t.done(Outcome::Discovered { result: Err(f), asked: true, permission_hint: true }, 5_020);
         assert_eq!(t.c.deadline_except_poll(), Some(t.at(20_020)));
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
         // Allowed, but the firewall prompt is still open: the discovery works
         // and finds nothing (the B5 log). The empty series starts.
         t.tick(20_020);
         t.done(discovered(Ok(0), true), 22_520);
         assert_eq!(t.c.deadline_except_poll(), Some(t.at(27_520)));
-        assert_eq!(t.c.port().error, None, "the discovery works again");
         // Wi-Fi off: the failures' series again, every minute in the end,
         // whatever is left of the empty one.
         let mut at = 27_520;
@@ -2091,7 +2100,7 @@ mod tests {
             assert_eq!(t.c.deadline_except_poll(), Some(t.at(at + 1 + delay)));
             at += 1 + delay;
         }
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
+        assert_eq!(t.c.port().error, None, "background failures: no error line");
         // Wi-Fi back, still no speaker: the empty series goes on (15 s, then
         // 60 s) and ends.
         for delay in [Some(15_000), Some(60_000), None] {

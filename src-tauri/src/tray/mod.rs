@@ -238,20 +238,26 @@ pub struct IconChoice {
     /// The volume in notches of 10 % (0 to 10), or `None` for the fixed
     /// knob: no target, or its volume not known yet.
     pub step: Option<u8>,
-    /// The orange warning replaces the knob: an error while the OSD is off
-    /// (SPEC §5 *Quand l'OSD est désactivé*).
+    /// The orange warning replaces the knob: nothing to control, or a
+    /// failed action while the OSD is off (SPEC §5 *Quand l'OSD est
+    /// désactivé*, §6 *Icône*).
     pub warning: bool,
 }
 
-/// The image for `view`. `osd_enabled`: the OSD shows the errors itself.
-/// Muted: the 0 % image (SPEC §6 *Icône*).
+/// The image for `view` (SPEC §6 *Icône*). Muted: the 0 % image. The
+/// warning: nothing to control (« Sonos injoignable », « Aucun lecteur
+/// trouvé »), the OSD on or off; or the error line of a failed action while
+/// the OSD is off (`osd_enabled`: the OSD shows the errors itself). A
+/// player to control shows no warning for the Sonos that do not answer:
+/// background failures leave no error line (choice of the user, 07/12/2026).
 pub fn icon_choice(view: &TrayView, osd_enabled: bool) -> IconChoice {
     let step = match view.header {
         Header::Target { muted: true, .. } => Some(0),
         Header::Target { volume: Some(volume), .. } => Some(volume_step(volume)),
         _ => None,
     };
-    IconChoice { step, warning: view.error.is_some() && !osd_enabled }
+    let nothing_to_control = matches!(view.header, Header::NoTarget(_));
+    IconChoice { step, warning: nothing_to_control || (view.error.is_some() && !osd_enabled) }
 }
 
 /// The notch of a volume: the nearest one, except that 0 and 10 are kept for
@@ -672,11 +678,25 @@ mod tests {
     }
 
     #[test]
-    fn the_warning_only_shows_when_the_osd_is_off() {
+    fn a_failed_action_shows_the_warning_only_when_the_osd_is_off() {
         let failed = TrayView { error: Some("Sonos injoignable".into()), ..playing() };
         assert_eq!(icon_choice(&failed, true), IconChoice { step: Some(5), warning: false });
         assert_eq!(icon_choice(&failed, false), IconChoice { step: Some(5), warning: true });
         assert!(!icon_choice(&playing(), false).warning);
+    }
+
+    #[test]
+    fn nothing_to_control_shows_the_warning_the_osd_on_or_off() {
+        for message in [Text::SonosUnreachable.get(), Text::NoPlayer.get()] {
+            let none = TrayView { header: Header::NoTarget(message), ..TrayView::default() };
+            for osd in [true, false] {
+                assert_eq!(icon_choice(&none, osd), IconChoice { step: None, warning: true }, "{message}, OSD {osd}");
+            }
+        }
+        // Spotify to control while the Sonos do not answer: no warning.
+        let spotify = TrayView { header: Header::Target { name: "Spotify".into(), volume: Some(38), muted: false }, ..playing() };
+        assert!(!icon_choice(&spotify, false).warning && !icon_choice(&spotify, true).warning);
+        assert!(!icon_choice(&TrayView::default(), false).warning, "startup: searching, no warning");
     }
 
     #[test]
