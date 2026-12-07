@@ -449,7 +449,9 @@ mod tests {
 /// - `open SECONDS`: opens the menu, as a click does, for that long, and
 ///   writes the menu's window number and the icon's frame next to FILE
 ///   (extension `.out`), for `screencapture`;
-/// - `locate`: writes the icon's frame there, without opening the menu;
+/// - `locate`: writes the icon's frame there, and its image next to FILE
+///   (extension `.png`, the icon even hidden by a menu bar manager), without
+///   opening the menu;
 /// - `drift mute|shuffle|repeat`: switches that check line on screen only,
 ///   as the menu once did by itself (the next refresh sets it back).
 #[cfg(target_os = "macos")]

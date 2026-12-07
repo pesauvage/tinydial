@@ -661,11 +661,26 @@ pub fn open_menu(seconds: f64, report: std::path::PathBuf) {
 }
 
 /// Dev tool (`--tray-remote`): writes to `report` the status item's frame,
-/// in points from the top left of the screen: `icon X Y W H`.
+/// in points from the top left of the screen: `icon X Y W H`. The image
+/// shown goes next to it (extension `.png`), for when a menu bar manager
+/// hides the icon from `screencapture`.
 pub fn locate_icon(report: std::path::PathBuf) {
     TRAY.with(|t| {
         let Some(tray) = t.borrow().as_ref().map(|t| (t.mtm, t.status_item.button(t.mtm))) else { return };
         let (mtm, Some(button)) = tray else { return };
+        let png = button
+            .image()
+            .and_then(|image| image.TIFFRepresentation())
+            .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
+            .and_then(|rep| unsafe {
+                rep.representationUsingType_properties(
+                    objc2_app_kit::NSBitmapImageFileType::PNG,
+                    &objc2_foundation::NSDictionary::new(),
+                )
+            });
+        if let Some(png) = png {
+            let _ = std::fs::write(report.with_extension("png"), png.to_vec());
+        }
         let screen_h = objc2_app_kit::NSScreen::mainScreen(mtm).map_or(0.0, |s| s.frame().size.height);
         if let Some(f) = button.window().map(|w| w.frame()) {
             let top = screen_h - f.origin.y - f.size.height;
