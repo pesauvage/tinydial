@@ -217,6 +217,21 @@ pub fn menu_spec(view: &TrayView) -> MenuSpec {
     }
 }
 
+/// The check lines whose state on screen, `shown` (« Son coupé », « Lecture
+/// aléatoire », « Répétition »), differs from `spec`: each line's name and
+/// the state it should have. Only Tinydial sets them, yet the menu once
+/// showed « Son coupé » checked without a target, its state unchanged since
+/// (07/12/2026): every refresh compares and sets them back (SPEC §6).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn drifted_checks(spec: &MenuSpec, shown: [bool; 3]) -> Vec<(&'static str, bool)> {
+    [("mute", spec.muted), ("shuffle", spec.shuffle), ("repeat", spec.repeat)]
+        .into_iter()
+        .zip(shown)
+        .filter(|((_, wanted), on)| wanted != on)
+        .map(|(line, _)| line)
+        .collect()
+}
+
 /// Which tray image to show (SPEC §6 *Icône*).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IconChoice {
@@ -436,6 +451,13 @@ pub fn remote_open_menu(app: &AppHandle, seconds: f64, report: std::path::PathBu
     let _ = app.run_on_main_thread(move || macos::open_menu(seconds, report));
 }
 
+/// Dev tool: switches a check line (`mute`, `shuffle`, `repeat`) on screen
+/// only, as the menu once did by itself, for [`drifted_checks`].
+#[cfg(target_os = "macos")]
+pub fn remote_drift(line: String) {
+    dispatch2::DispatchQueue::main().exec_async(move || macos::drift(&line));
+}
+
 /// Dev tool: writes where the icon is, without opening the menu.
 #[cfg(target_os = "macos")]
 pub fn remote_locate_icon(report: std::path::PathBuf) {
@@ -546,6 +568,16 @@ mod tests {
             "Spotify Connect takes the transport commands"
         );
         assert!(spec.volume_enabled && spec.mute_enabled);
+    }
+
+    #[test]
+    fn checks_that_drifted_from_the_menu_are_found() {
+        let unreachable = menu_spec(&TrayView { header: Header::NoTarget(Text::SonosUnreachable.get()), ..playing() });
+        assert_eq!(drifted_checks(&unreachable, [true, false, false]), [("mute", false)], "the case seen on 07/12");
+        assert!(drifted_checks(&unreachable, [false; 3]).is_empty());
+
+        let view = TrayView { shuffle: Some(true), repeat: Some(false), ..playing() };
+        assert_eq!(drifted_checks(&menu_spec(&view), [false, false, true]), [("shuffle", true), ("repeat", false)]);
     }
 
     #[test]

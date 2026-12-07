@@ -449,7 +449,9 @@ mod tests {
 /// - `open SECONDS`: opens the menu, as a click does, for that long, and
 ///   writes the menu's window number and the icon's frame next to FILE
 ///   (extension `.out`), for `screencapture`;
-/// - `locate`: writes the icon's frame there, without opening the menu.
+/// - `locate`: writes the icon's frame there, without opening the menu;
+/// - `drift mute|shuffle|repeat`: switches that check line on screen only,
+///   as the menu once did by itself (the next refresh sets it back).
 #[cfg(target_os = "macos")]
 fn tray_remote(app: &AppHandle, path: &std::path::Path) {
     use crate::tray::{self, Header, NowPlaying, Transport, TrayView};
@@ -538,6 +540,10 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
                 "osd" => osd = rest != "off",
                 "locate" => {
                     tray::remote_locate_icon(path.with_extension("out"));
+                    continue;
+                }
+                "drift" => {
+                    tray::remote_drift(rest.to_owned());
                     continue;
                 }
                 "open" => {
