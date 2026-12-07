@@ -143,6 +143,9 @@ under Tinydial) or **Privacy & Security → Local Network** (turn on Tinydial).
 - No like, no switching the Spotify device, no grouping of Sonos speakers.
 - The Spotify app has no mute: Tinydial sets its volume to 0 and brings back the volume
   it had. Repeat is on or off: the Spotify app can't repeat a single track.
+- When Spotify plays its own suggestions after the end of an album or a playlist
+  (autoplay), it ignores shuffle and repeat: Tinydial still shows “Shuffle: on”, but
+  nothing changes.
 - The media keys of the keyboard (⏯, ⏭…) can't be used as shortcuts: they would need
   the Accessibility permission. Neither can a shortcut that another app or macOS already
   uses (such as <kbd>⌘</kbd><kbd>Space</kbd>).
