@@ -280,6 +280,7 @@ pub struct Controller<P> {
     /// … which just ended: tell the port once the view is published.
     menu_ready: bool,
     /// The Mac sleeps, or the session is locked: no polling (SPEC §6).
+    /// Asleep, network changes and discovery retries also wait for the wake.
     sleeping: bool,
     locked: bool,
     /// A network change was seen: discovery when it settles.
@@ -379,7 +380,7 @@ impl<P: Port> Controller<P> {
     fn deadline_except_poll(&self) -> Option<Instant> {
         let volume = self.volume.as_ref().and_then(|v| v.machine.deadline());
         let watch = self.watch.as_ref().and_then(|w| w.due);
-        let retry = self.discovery_retry.map(|(at, _)| at);
+        let retry = self.discovery_retry.filter(|_| !self.sleeping).map(|(at, _)| at);
         [volume, watch, retry, self.network_settle_at].into_iter().flatten().min()
     }
 
@@ -449,11 +450,19 @@ impl<P: Port> Controller<P> {
         self.now = now;
         info!("system: {event:?}");
         match event {
-            SystemEvent::Sleep => self.sleeping = true,
+            SystemEvent::Sleep => {
+                self.sleeping = true;
+                // Power Nap wakes the Mac for a while without a Wake event:
+                // its network changes and the discovery retries wait for the
+                // real wake, which runs both (choice of the user, 08/12/2026).
+                self.network_settle_at = None;
+            }
             SystemEvent::Lock => self.locked = true,
             SystemEvent::Wake => {
                 self.sleeping = false;
                 if self.sonos_enabled {
+                    // This discovery replaces a retry held while asleep.
+                    self.discovery_retry = None;
                     self.discover_on_trigger();
                 }
                 self.refresh();
@@ -462,6 +471,7 @@ impl<P: Port> Controller<P> {
                 self.locked = false;
                 self.refresh();
             }
+            SystemEvent::NetworkChanged if self.sleeping => debug!("network changed while asleep: left to the wake"),
             SystemEvent::NetworkChanged => self.network_settle_at = Some(now + NETWORK_SETTLE),
         }
     }
@@ -504,7 +514,7 @@ impl<P: Port> Controller<P> {
                 self.port.submit(command);
             }
         }
-        if self.discovery_retry.is_some_and(|(at, _)| at <= now) {
+        if !self.sleeping && self.discovery_retry.is_some_and(|(at, _)| at <= now) {
             self.discovery_retry = None;
             // One in flight already: its result schedules the next try.
             if !self.discovering {
@@ -2270,6 +2280,42 @@ mod tests {
         t.c.on_system(SystemEvent::NetworkChanged, t.at(1000));
         t.tick(3000);
         assert_eq!(t.commands(), [HEADER]);
+    }
+
+    #[test]
+    fn asleep_network_changes_and_discovery_retries_wait_for_the_wake() {
+        // A network change just before the sleep, then those of Power Nap.
+        let mut t = started_playing();
+        t.c.on_system(SystemEvent::NetworkChanged, t.at(1000));
+        t.c.on_system(SystemEvent::Sleep, t.at(1500));
+        t.c.on_system(SystemEvent::NetworkChanged, t.at(20_000));
+        assert_eq!(t.c.deadline(), None, "nothing runs while asleep");
+        t.tick(30_000);
+        assert!(t.commands().is_empty());
+        t.c.on_system(SystemEvent::Wake, t.at(600_000));
+        assert_eq!(t.commands(), [Command::Discover, HEADER]);
+        t.c.on_system(SystemEvent::NetworkChanged, t.at(600_500));
+        assert_eq!(t.c.deadline_except_poll(), Some(t.at(600_500) + NETWORK_SETTLE), "awake: a network change counts again");
+
+        // A discovery retry held while asleep: the wake's discovery replaces it.
+        let mut t = started_playing();
+        t.c.on_system(SystemEvent::NetworkChanged, t.at(1000));
+        t.tick(3000);
+        assert_eq!(t.commands(), [Command::Discover, HEADER]);
+        let f = Failure::new("Sonos injoignable", "SSDP search failed: Network is unreachable");
+        t.done(discovered(Err(f), true), 3010);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 3020);
+        t.done(arc_status(Transport::Playing, Some(45)), 3040);
+        t.commands();
+        assert_eq!(t.c.deadline_except_poll(), Some(t.at(3010) + DISCOVERY_RETRY[0]));
+        t.c.on_system(SystemEvent::Sleep, t.at(4000));
+        assert_eq!(t.c.deadline(), None);
+        t.tick(60_000);
+        assert!(t.commands().is_empty());
+        t.c.on_system(SystemEvent::Wake, t.at(600_000));
+        assert_eq!(t.commands(), [Command::Discover, HEADER]);
+        t.tick(600_010);
+        assert!(t.commands().is_empty(), "no second discovery for the held retry");
     }
 
     #[test]
