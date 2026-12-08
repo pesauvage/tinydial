@@ -4,7 +4,8 @@
 //! any repeat from the OS: macOS does not repeat hot keys, and the plugin
 //! registers Windows hot keys with `MOD_NOREPEAT` (it then polls the key
 //! every 50 ms to report its release). Tinydial therefore repeats Volume ±
-//! itself, with the user's keyboard delay and rate, until:
+//! itself, with the user's keyboard delay and rate (never faster than
+//! [`FASTEST`]), until:
 //! - the shortcut is released;
 //! - one of its modifiers is released (neither OS reports it: checked
 //!   before each repeat);
@@ -30,6 +31,11 @@ use super::{Action, ActionEvent, KeyState};
 pub const MAX_HOLD: Duration = Duration::from_secs(10);
 /// Floor for the repeat interval, so that a zero setting cannot spin.
 const MIN_INTERVAL: Duration = Duration::from_millis(30);
+/// The volume never repeats faster than this, whatever the keyboard
+/// settings: the Mac's default rate (12 a second), so that both systems
+/// behave the same. Windows' default (30 a second) was too fast for the
+/// volume (user, C1 on the PC).
+pub const FASTEST: Duration = Duration::from_micros(83_333);
 
 /// Delay before the first repeat, then interval between repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +55,17 @@ impl RepeatTiming {
     /// The user's keyboard settings (System Settings → Keyboard on macOS:
     /// `NSEvent.keyRepeatDelay` and `keyRepeatInterval`; Control Panel →
     /// Keyboard on Windows).
+    /// Capped at [`FASTEST`].
     pub fn current() -> Self {
-        platform::timing()
+        platform::timing().capped()
+    }
+
+    /// The same, never faster than [`FASTEST`].
+    pub fn capped(self) -> Self {
+        Self {
+            interval: self.interval.max(FASTEST),
+            ..self
+        }
     }
 
     /// Windows' « Repeat delay » (0–3: 250 ms to 1 s, `SPI_GETKEYBOARDDELAY`)
@@ -187,9 +202,11 @@ impl Repeater {
             self.hold = None;
             return Tick::Stopped(action, StopReason::ModifierReleased);
         }
-        // From now rather than from the planned time: a late timer delays
-        // the next repeat instead of firing a burst to catch up.
-        hold.next = now + hold.interval;
+        // From the planned time, so that a timer rounded up to the OS tick
+        // (15.6 ms on Windows) keeps the average rate; but at least half an
+        // interval from now, so that a late timer never fires a burst to
+        // catch up.
+        hold.next = (hold.next + hold.interval).max(now + hold.interval / 2);
         Tick::Fire(action)
     }
 
@@ -459,7 +476,21 @@ mod tests {
         let id = press_volume_up(&mut repeater, t0);
         let late = t0 + DELAY + ms(300);
         assert_eq!(repeater.tick(id, late, held), Tick::Fire(Action::VolumeUp));
-        assert_eq!(repeater.tick(id, late, held), Tick::WaitUntil(late + INTERVAL));
+        assert_eq!(repeater.tick(id, late, held), Tick::WaitUntil(late + INTERVAL / 2));
+    }
+
+    #[test]
+    fn a_timer_rounded_up_keeps_the_average_rate() {
+        let mut repeater = Repeater::default();
+        let t0 = Instant::now();
+        let id = press_volume_up(&mut repeater, t0);
+        // Windows wakes the timer at the next 15.6 ms tick: up to 15 ms late.
+        let first = t0 + DELAY + ms(15);
+        assert_eq!(repeater.tick(id, first, held), Tick::Fire(Action::VolumeUp));
+        let planned = t0 + DELAY + INTERVAL;
+        assert_eq!(repeater.tick(id, first, held), Tick::WaitUntil(planned));
+        assert_eq!(repeater.tick(id, planned + ms(15), held), Tick::Fire(Action::VolumeUp));
+        assert_eq!(repeater.tick(id, planned + ms(15), held), Tick::WaitUntil(planned + INTERVAL));
     }
 
     #[test]
@@ -606,6 +637,15 @@ mod tests {
         assert_eq!((slowest.delay, slowest.interval), (ms(1000), ms(400)));
         assert_eq!(RepeatTiming::from_windows_settings(0, 15).delay, ms(250));
         assert_eq!(RepeatTiming::from_windows_settings(9, 99), RepeatTiming::from_windows_settings(3, 31), "clamped");
+    }
+
+    #[test]
+    fn current_timing_is_capped_at_the_macs_default_rate() {
+        let windows_defaults = RepeatTiming::from_windows_settings(1, 31).capped();
+        assert_eq!((windows_defaults.delay, windows_defaults.interval), (ms(500), FASTEST));
+        let slowest = RepeatTiming::from_windows_settings(3, 0).capped();
+        assert_eq!(slowest.interval, ms(400), "slower settings are kept");
+        assert_eq!(RepeatTiming::current().interval.max(FASTEST), RepeatTiming::current().interval);
     }
 
     #[test]
