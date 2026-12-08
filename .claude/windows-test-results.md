@@ -63,7 +63,18 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
   claire et foncée de l'accent doré. Icônes justes (0 à 3 ondes, lecture, pause,
   suivant, précédent, triangle orange). Changement d'accent et contraste élevé :
   à faire.
-- Non activante, clic traversant, au-dessus du plein écran :
+- Non activante, clic traversant, au-dessus du plein écran : ✅ (08/12, bulle tenue
+  par `--osd-remote`, réaffichée toutes les 0,8 s) : la frappe continue dans le
+  Bloc-notes sans perte de lettre ; un clic sur la bulle place le curseur du
+  Bloc-notes dessous ; la bulle reste visible par-dessus une vidéo du navigateur en
+  plein écran.
+- Accent et mode Windows en direct : ✅ accent passé en manuel (bleu-vert, rouge,
+  vert #00CC6A) : la barre prend la nuance claire de chaque accent en une seconde
+  (vert : capture `accent-green.png`). Mode Windows clair : bulle claire, barre dorée
+  foncée, menu du tray en clair (`tray: Windows mode light`) (`mode-light.png`).
+  Réglages remis (accent automatique, mode sombre, accent sur la barre des tâches).
+  La première capture après le changement montrait encore l'ancien doré : sans
+  doute prise pendant que l'utilisateur changeait de couleur.
 - Animations (entrée, sortie, barre, défilement mesuré) : ✅ mesurées sur des films
   (125 images/s). Entrée : opaque en 0,12 s, montée de 4 px en 70 ms (le rebond ne
   se voit pas à 100 %). Sortie : fondu de 0,23 s ; la bulle Volume reste 1,2 s.
@@ -78,10 +89,27 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
   bulle ne s'active jamais. Clic traversant, mode clair et transparence désactivée
   sur `accent` : à faire.
 - Raccourcis enregistrés : ✅ `5 of 5 shortcuts registered`, avec Toastify, G HUB,
-  Discord et Steam lancés. Gestes : à faire.
-- Répétition (délai, cadence, modificateur relâché, répétition de l'OS) : délai
-  500 ms et intervalle 33,3 ms lus dans Windows (`--osd-ramp`). Touche maintenue :
-  à faire.
+  Discord et Steam lancés.
+- Gestes (08/12, Spotify jouant sur le PC) : ✅ Lecture/Pause (« Playing », 0 ms après
+  la touche, règle 5 puis 2) ; Volume + (bulle 50 % tout de suite, barre dorée,
+  écriture 165 ms après : debounce) ; Suivant (« Next » à 1 ms, puis le titre à
+  417 ms : délai de SMTC) ; Précédent après 10 à 16 s : « Start of track » ; juste
+  après : « Previous », puis le titre à 412 ms. Bulle nette (vu par l'utilisateur).
+- Répétition (délai, cadence, modificateur relâché, répétition de l'OS) :
+  - ❌ puis corrigé : réglages de Windows (500 ms, 33,3 ms) mais un pas toutes les
+    46 à 47 ms (minuteur arrondi au tick de 15,6 ms), soit ~21/s : **trop rapide
+    pour l'utilisateur**. Décision : jamais plus vite que la cadence par défaut du
+    Mac (83 ms), sur les deux systèmes, répétitions calées sur l'heure prévue
+    (commit 7b4960e, 2 tests). Mesuré ensuite : 507 à 514 ms puis 84 ms en moyenne
+    (76 à 95 ms). « C'est mieux, ça me va. »
+  - ✅ Maj relâchée seule : `repeat stopped, a modifier was released`, la barre
+    s'arrête aussitôt. Pas de `repeated press ignored` (`MOD_NOREPEAT` tient).
+  - ❌ **Avec une app administrateur au premier plan** (ATK HUB, intégrité haute) :
+    un seul pas. UIPI cache l'état du clavier à Tinydial (intégrité moyenne) :
+    `GetAsyncKeyState` donne 0 pour toutes les touches (sonde dans le même contexte
+    que Tinydial), le plugin envoie `Released` aussitôt. Le raccourci lui-même passe.
+    Décision : correction après les gestes (laisser Windows répéter le raccourci,
+    sans `MOD_NOREPEAT`), à valider par un geste.
 
 ## C2 : app Spotify locale
 - Session SMTC (id), Spotify ouvert sans lecture : ✅ id `Spotify.exe`. ⚠️ Spotify
@@ -117,6 +145,11 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
 
 ## Tray : menu et icône (parties Windows de D2)
 - Icône (netteté, tailles, 0 / 10 / 50 / 100 %, sans volume, triangle, bascule de mode) :
+  à 80 % et 16 px : noire sur la barre claire, blanche sur la barre sombre dorée,
+  nette, bascule en direct au changement de mode ✅ (`tray-light3.png`,
+  `tray-dark.png`). Windows l'a d'abord rangée dans le menu caché ; le réglage
+  « Other system tray icons » ne l'en a pas sortie, l'utilisateur l'a glissée sur la
+  barre.
 - Menu (lignes, icônes, raccourcis, mode sombre, variantes, clics) :
 - Gestes de D2 (1 à 5) :
 
@@ -133,7 +166,15 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
 
 ## Veille, verrouillage, réseau
 - Type de veille (`powercfg /a`) :
-- Veille et réveil :
+- Veille et réveil : ✅ vécus pendant la pause (05/12 → 08/12) : `system: Lock` et
+  `system: Sleep` à 23:59:46 ; à 01:59:49 un `NetworkChanged` seul (passage en veille
+  prolongée : veille après 1 h, veille prolongée après 2 h) ; au réveil le 08/12 :
+  « Can't reach Sonos » tant que le Wi-Fi manque (`os error 10051`/`10065`), trois
+  `tray icon: cannot change it … (os error 1460)` (barre des tâches pas prête),
+  `sonos: answering again after 7 s`, ligne d'erreur retirée, icône remise,
+  `system: Unlock`. ⚠️ `system: Wake` **deux fois** (à 200 ms d'écart), contre le §6
+  (« n'en garde qu'un ») : deux découvertes, sans gêne. Mémoire après 3 jours
+  (debug) : 6,8 Mo privés.
 - Verrouillage (et changement d'utilisateur) :
 - Wi-Fi coupé puis rallumé :
 
@@ -153,7 +194,19 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
 - Essai en anglais (fait ou non, édition de Windows) : langue lue, menu, bulle, Réglages,
   installeur ; langue remise en français :
 
+## Bulle du système et écran (demande du chef de projet, D6, 08/12)
+Deux écrans (principal à gauche). Volume + puis Volume − simulés (`keybd_event`,
+volume général inchangé, 30), captures du bas des deux écrans (`fly-c1..3-*.png`) :
+- souris et fenêtre active (Discord) à droite : bulle de Windows **à gauche** ;
+- souris à gauche, fenêtre active à droite : **à gauche** ;
+- fenêtre active à gauche, souris à droite : **à gauche**.
+Windows 11 affiche sa bulle de volume **toujours sur l'écran principal**, quels que
+soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souris
+(`shown at (2716, 956)` sur le second écran).
+
 ## Corrections (commits)
+- 7b4960e : répétition du volume plafonnée à la cadence du Mac, calée sur l'heure
+  prévue.
 
 ## Décisions de l'utilisateur
 - Langue : essai en anglais seulement sur ce PC (Windows y est en anglais), pas
