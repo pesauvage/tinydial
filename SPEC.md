@@ -597,7 +597,13 @@ Toutes les erreurs sont écrites dans le log (§8).
   probablement pas possible sur une fenêtre en couches : à vérifier en C1).
 
 ### Affichage
-- Position, toujours sur l'**écran qui contient le curseur** :
+- Position, sur l'**écran où le système affiche sa propre bulle de volume** (décision de
+  l'utilisateur, 08/12/2026, tâche D6 ; jusque-là, l'écran qui contient le curseur) :
+  - macOS : l'écran de la **fenêtre active**, comme la bulle de volume de macOS (vu par
+    l'utilisateur avec deux écrans), et non celui de la souris ;
+  - Windows : le même écran que la bulle de volume de Windows 11, à vérifier sur le PC
+    de l'utilisateur (C) ;
+- Place sur cet écran :
   - macOS : **en haut au centre**, 6 pt sous l'encoche (`NSScreen.safeAreaInsets`), ou
     6 pt sous la barre des menus sur un écran sans encoche. Une bulle détachée, jamais
     collée à l'encoche ;
@@ -1691,6 +1697,12 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
       au jalon C : accent, état de Spotify, noms des touches, clé `Run`, WebView2) ;
     - limite : un raccourci gardé par une autre app (⌘Espace de Raycast) ne peut pas
       être saisi (§7).
+- ⏳ **D6. Écran de la bulle** (§5 *Affichage*, décision de l'utilisateur, 08/12/2026) :
+  la bulle s'affiche sur l'écran où le système affiche sa propre bulle de volume, et non
+  plus sur celui de la souris. macOS : l'écran de la fenêtre active. Windows : à
+  relever sur le PC de l'utilisateur. *Terminé quand* la bulle et celle du système
+  apparaissent sur le même écran, avec deux écrans, la souris sur l'un et la fenêtre
+  active sur l'autre, sur Mac et sur Windows.
 
 ### Jalon E — Mode API Spotify
 - ⏳ **E1.** Auth (§3) : PKCE, serveur de callback, `token.json` (0600 / DPAPI), refresh
