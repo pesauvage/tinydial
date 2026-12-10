@@ -1906,6 +1906,14 @@ Sur la logique pure :
   régulièrement (5 utilisateurs, Premium du propriétaire, expiration à 6 mois). Le
   modèle « chacun son Client ID » isole au maximum l'app, mais un changement d'API peut
   exiger un correctif rapide. Le mode local n'en dépend pas.
+  - Annonce du 08/12/2026 (Spotify for Developers) : le mode développement devient le
+    niveau **Personal** (toujours 5 utilisateurs par app) ; l'« Extended Quota » devient
+    le niveau **Business**, ouvert à toute entreprise vérifiée (KYB). Nouvelles
+    conditions (Developer Terms et Policy), en vigueur pour les développeurs existants le
+    **07/01/2027** : à relire avant E et F2. Depuis juillet 2026, le quota est compté par
+    compte développeur (jusqu'à 25 Client ID), et un 429 de quota porte
+    `"reason": "QUOTA_EXCEEDED"` (à distinguer du 429 de débit en E2). Rien ne change
+    pour les endpoints du lecteur, PKCE, les scopes ni l'expiration à 6 mois (déjà au §3).
 - **Reconnexion tous les 6 mois** (mode API) : imposée par Spotify, on ne peut que
   l'annoncer.
 - **AppleScript de Spotify** : ce dictionnaire n'est pas garanti par Spotify, qui
