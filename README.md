@@ -53,9 +53,15 @@ So I built Tinydial.
   can be disabled) shows the new volume or track, and the icon shows the volume.
 - **The menu**: Mute, Shuffle and Repeat, with the player's current state, next to
   previous, play/pause and next; on macOS, a volume slider too.
+- **Automatic updates** (macOS): once a day, Tinydial checks GitHub for a new version,
+  downloads it and verifies its signature. Then the menu offers **Install Version … and
+  Relaunch**: nothing is installed until you click it. **Check for Updates…** checks at
+  once.
 - **Light**: about 20 MB of memory on macOS and 10 MB on Windows, and no CPU when idle.
-- **Free and private**: open source, no account, no tracking, nothing sent over the
-  Internet, and no permission over your keyboard unless you turn on the media keys.
+- **Free and private**: open source, no account, no tracking, and no permission over your
+  keyboard unless you turn on the media keys. The only thing Tinydial sends over the
+  Internet is a daily check for updates on GitHub, which sees your IP address and
+  Tinydial's version; turn it off in Settings → General.
 
 **Requirements**: a Mac with Apple silicon and macOS 26 or later, or a PC with
 Windows 10 or 11 (64-bit); the Spotify desktop app; and for Sonos, a computer on the
@@ -72,8 +78,8 @@ same network as the speakers.
 
 ### First launch: “Open Anyway”
 
-Tinydial is signed ad hoc: it is neither signed with an Apple Developer ID nor
-notarized by Apple. So the first time you open it, macOS refuses and says it cannot
+Tinydial is signed with its own certificate, not with an Apple Developer ID, and it is
+not notarized by Apple. So the first time you open it, macOS refuses and says it cannot
 check the app. To open it anyway:
 
 1. Open Tinydial, and close the warning with **Done** (not *Move to Trash*).
@@ -128,10 +134,10 @@ explanation appears in each request.
   **Privacy & Security → Device Control and Data Access**: turn on Tinydial there, or
   add it with **+** if it isn't listed.
 
-  **After each update**, macOS sees a new app (Tinydial is signed ad hoc) and the
-  permission stops working, even though Tinydial still shows as turned on in the list.
-  Settings and the menu say so. In the list, remove Tinydial with **−**, then add it
-  again with **+**.
+  Tinydial keeps this permission from one version to the next. A copy **built from
+  source** is signed ad hoc, and macOS sees a new app at each build: the permission stops
+  working, even though Tinydial still shows as turned on in the list. Settings and the
+  menu say so. In the list, remove Tinydial with **−**, then add it again with **+**.
 
 If you denied a permission, the menu says so with an orange warning line,
 **Allow Spotify Control…**, **Allow Local Network…** or **Allow Media Keys…**,
@@ -203,7 +209,8 @@ On macOS:
 - Tinydial relies on the Spotify app's scripting interface and on the Sonos speakers'
   local interface (UPnP). Neither is guaranteed by its maker: an update of the Spotify
   app or of the Sonos firmware could break them.
-- No automatic updates: **Check for Updates** in the menu opens the Releases page.
+- On Windows, no automatic updates yet: **Check for Updates** in the menu opens the
+  Releases page.
 - On Windows, Tinydial sees the Spotify app through Windows' media controls:
   - Spotify counts as open once it has played something since it started; until
     then, Tinydial says *Spotify isn't responding*.
