@@ -444,9 +444,26 @@ défaut (§7).
 - **Sonos** : `GetTransportSettings` donne le `PlayMode`, `SetPlayMode` l'écrit. Les
   deux réglages sont dans le même mode : `NORMAL`, `REPEAT_ALL`, `REPEAT_ONE`,
   `SHUFFLE_NOREPEAT`, `SHUFFLE` (aléatoire + répéter tout), `SHUFFLE_REPEAT_ONE`. Une
-  bascule ne change que sa moitié. Refusé sur l'entrée TV ou ligne (pas d'envoi) ; un
-  refus de la Sonos (erreur UPnP 712, attendue en Spotify Connect ou sur une radio : à
-  vérifier, les Sonos étaient injoignables en G1) donne la même bulle.
+  bascule ne change que sa moitié. Refusé sur l'entrée TV ou ligne (pas d'envoi). Une
+  radio refuse `SetPlayMode` (erreur UPnP 712, vérifié le 05/12/2026 sur Sonos Radio) :
+  même bulle ; le journal dit « SetPlayMode refused (UPnP 712) on a Stream source ».
+  **Pas de grisé d'avance sur une radio** (choix de l'utilisateur, 07/12/2026) : rien ne
+  le dit avant l'appui (`GetCurrentTransportActions` ne parle pas des modes), et deviner
+  d'après l'URI serait fragile ; le refus à l'appui suffit.
+- **Sonos en Spotify Connect** (vérifié le 05/12/2026) : pas de 712. `SetPlayMode` est
+  accepté et relayé à Spotify, avec un retard variable, mais `GetTransportSettings`
+  relit toujours `NORMAL` : une bascule activait donc toujours le réglage. Choix de
+  l'utilisateur (05/12/2026) : quand l'app Spotify du Mac pilote le groupe (même morceau,
+  comme l'exception « même appareil » du §1), Tinydial lit et écrit le réglage dans
+  l'app (`shuffling`, `repeating`), qui connaît l'état réel. Sinon (Connect piloté
+  depuis un téléphone, app fermée), refus « Action non disponible sur cette source » et
+  lignes grisées. Windows (C) : à revoir avec SMTC.
+- **Lecture automatique de Spotify** (morceaux proposés après la fin d'un album ou
+  d'une playlist, vu le 05/12/2026) : Spotify ignore l'aléatoire et la répétition, par
+  l'app comme par le relais d'une Sonos ; l'app répond pourtant « ok » à `set
+  shuffling`, et la bulle dit « Aléatoire : oui » à tort. **Limite connue, sans
+  correction** (choix de l'utilisateur, 07/12/2026) : une relecture après ~1 s la
+  verrait, au prix d'un délai sur chaque bascule. README, *Known limitations*.
 - Windows (C) : SMTC, `TryChangeShuffleActiveAsync` et `TryChangeAutoRepeatModeAsync`
   (`List` ou `None`), état dans `GetPlaybackInfo()` (`IsShuffleActive`,
   `AutoRepeatMode`, et `Controls.IsShuffleEnabled` / `IsRepeatEnabled` pour savoir si
@@ -458,11 +475,13 @@ défaut (§7).
 **Action impossible** sur le lecteur visé (choix de l'utilisateur) : la bulle d'erreur
 le dit, et la ligne du menu est grisée quand Tinydial le sait d'avance. Sonos sur
 l'entrée TV ou ligne : « Action non disponible sur cette source », comme pour
-Play/Pause. Un refus de `SetPlayMode` donne le même message.
+Play/Pause. Un refus de `SetPlayMode` donne le même message. Sonos en Spotify Connect
+que l'app du Mac ne pilote pas : même message, « Lecture aléatoire » et « Répétition »
+grisées (le reste du menu reste actif).
 
 **État** : le rafraîchissement du §6 lit aussi la sourdine, la lecture aléatoire et la
-répétition de la cible (Sonos : `GetGroupMute`, `GetTransportSettings` ; app : volume,
-`shuffling`, `repeating`), pour les coches du menu.
+répétition de la cible (Sonos : `GetGroupMute`, `GetTransportSettings`, ou l'app en
+Spotify Connect ; app : volume, `shuffling`, `repeating`), pour les coches du menu.
 
 ### API Spotify : Play / Pause
 1. **`GET /me/player` frais** avant chaque bascule. On accepte la latence pour ne pas
@@ -525,7 +544,8 @@ Pilotage en UPnP/SOAP sur le port 1400, validé par le spike Sonos (§9, étape 
 
 - **Découverte** :
   - SSDP (`urn:schemas-upnp-org:device:ZonePlayer:1`) au démarrage, au réveil, après un
-    changement de réseau, et quand une enceinte connue ne répond plus ;
+    changement de réseau, et quand une enceinte connue ne répond plus. Pendant la veille,
+    rien ne part : le réveil relance la découverte (§6 *Rafraîchissement de l'état*) ;
   - une découverte qui ne trouve **aucune enceinte** est relancée après 5, 15 puis 60 s,
     puis plus avant le prochain déclencheur (décision de l'utilisateur, 29/11/2026, après
     le test B5 : l'invite du coupe-feu, encore ouverte, avait bloqué les réponses). Cela
@@ -557,6 +577,12 @@ Pilotage en UPnP/SOAP sur le port 1400, validé par le spike Sonos (§9, étape 
     `Previous`. Une session qui a déjà joué garde en pause titre, position et URI du
     morceau (`x-sonos-spotify:spotify:track:…` dans le `<res>` de la DIDL).
     `GetMediaInfo` ne donne qu'un identifiant de session (`x-sonos-vli:…`).
+  - Une **radio** (Sonos Radio, vu le 05/12/2026) n'a ni `Seek` ni `Previous` :
+    erreur UPnP 701 (`GetCurrentTransportActions` : `Set, Stop, Pause, Play, Next`).
+    Sur une source de flux (`Source::Stream`), cette 701 donne « Action non disponible
+    sur cette source », comme l'entrée TV (choix de l'utilisateur, 07/12/2026) ; le
+    journal dit « Seek refused (UPnP 701) on a Stream source ». Sur les autres sources,
+    une 701 reste une erreur UPnP (c'est ce que répond un ancien coordinateur).
 - **Titre** : métadonnées DIDL de `GetPositionInfo` (`dc:title`, `dc:creator`).
 - **Entrée TV ou entrée ligne** (`x-sonos-htastream:`, `x-rincon-stream:`) : le volume
   fonctionne ; Play/Pause, Suivant et Précédent affichent « Action non disponible sur
@@ -564,7 +590,9 @@ Pilotage en UPnP/SOAP sur le port 1400, validé par le spike Sonos (§9, étape 
 - **Erreurs** :
   - enceinte injoignable (timeout 2 s) : « Sonos injoignable », puis nouvelle
     découverte ;
-  - erreur UPnP : « Action impossible sur cette enceinte », avec le code dans le log.
+  - erreur UPnP : « Action impossible sur cette enceinte », avec le code dans le log ;
+    sauf les refus de la source (712 de `SetPlayMode`, 701 de `Seek` et `Previous` sur
+    une radio) : « Action non disponible sur cette source ».
 
 Toutes les erreurs sont écrites dans le log (§8).
 
@@ -703,10 +731,20 @@ Réglages validés par D4 (macOS 27.2) :
   sont dans `osd/layout.rs`, indépendants de la plateforme (Windows en C1).
 
 ### Quand l'OSD est désactivé
-Les erreurs restent visibles ailleurs :
+L'erreur d'une **action ratée** (raccourci, clic du menu) reste visible ailleurs :
 - dans l'icône du tray, un **triangle ⚠ orange remplace la molette** (§6 *Icône*) ;
-- la première ligne du menu affiche la dernière erreur, jusqu'à la prochaine action
-  réussie. Cette ligne est là aussi quand l'OSD est activé.
+- la première ligne du menu affiche cette erreur, jusqu'à la prochaine action réussie
+  (« Sonos injoignable » part aussi avec la prochaine découverte réussie). Cette ligne
+  est là aussi quand l'OSD est activé.
+
+Un **échec en fond** (découverte, rafraîchissement) n'ajoute ni ligne « Erreur : » ni
+triangle : quand plus rien n'est pilotable, l'en-tête le dit (« Sonos injoignable »,
+« Aucun lecteur trouvé ») et l'icône montre le triangle, OSD activé ou non ; tant
+qu'un lecteur est pilotable (l'app Spotify du Mac, par exemple), rien ne signale les
+Sonos qui ne répondent pas. Choix de l'utilisateur (07/12/2026) : loin de chez lui, il
+aurait sinon eu le triangle toute la journée, et la ligne « Erreur : Sonos
+injoignable » alors que Spotify marchait sur le Mac. La ligne de permission Réseau
+local (§6) reste comme avant.
 
 Les états « Reconnexion nécessaire » et « Hors ligne » utilisent toujours ce mécanisme,
 que l'OSD soit activé ou non.
@@ -825,7 +863,8 @@ que l'OSD soit activé ou non.
 - Aucun lecteur (Spotify fermé, aucune Sonos, et mode API désactivé ou sans appareil
   actif) : « Aucun lecteur trouvé », avec le sous-titre « Lancez Spotify ou vérifiez le
   réseau Sonos ». Un groupe Sonos connu mais injoignable : « Sonos
-  injoignable » (§1, règle 8). Les trois commandes sont grisées.
+  injoignable » (§1, règle 8). Les trois commandes sont grisées, et l'icône montre le
+  triangle orange (§6 *Icône*), OSD activé ou non.
 - Mode API, reconnexion nécessaire ou à J-7 : voir §3.
 - Permission macOS manquante : la ligne nomme la permission, avec une icône d'alerte
   orange, et elle est **cliquable** (ouvre la page concernée des Réglages Système) :
@@ -834,8 +873,10 @@ que l'OSD soit activé ou non.
   - Réseau local : « Autoriser l'accès au réseau local… », jusqu'à la prochaine
     découverte réussie. Elle repose sur un indice (échec de la découverte avec
     `EHOSTUNREACH`, §9 B3) : aucune API ne dit si la permission est accordée.
-- Erreur récente : « Erreur : <message> » au-dessus de l'en-tête, avec l'icône
-  d'alerte orange, jusqu'au prochain succès (§5).
+- Erreur d'une action (raccourci, clic du menu) : « Erreur : <message> » au-dessus de
+  l'en-tête, avec l'icône d'alerte orange, jusqu'au prochain succès (§5). Pas pour un
+  échec en fond (découverte, rafraîchissement) : l'en-tête le dit déjà (choix de
+  l'utilisateur, 07/12/2026).
 
 ### Icône
 - macOS : image *template* de 18 pt (PNG de 18 et 36 px dans la même image, pour les
@@ -852,8 +893,13 @@ que l'OSD soit activé ou non.
   - son coupé : l'image 0 %, pour l'app Spotify (volume 0) comme pour un groupe Sonos
     en sourdine, dont la sourdine est lue avec son état (G1) ;
   - groupe Sonos : le volume du groupe, comme la ligne du menu ;
-  - **erreur avec l'OSD désactivé** (§5) : un **triangle ⚠ orange remplace la molette**,
-    l'arc continue de montrer le volume. Cette image n'est pas *template* : elle est
+  - **rien à piloter** (« Sonos injoignable », « Aucun lecteur trouvé »), que la bulle
+    soit activée ou non, et **action ratée avec l'OSD désactivé** (§5) : un **triangle
+    ⚠ orange remplace la molette**, l'arc continue de montrer le volume (l'arc fixe sans
+    cible). Pas de triangle tant qu'un lecteur est pilotable, même si les Sonos ne
+    répondent pas (choix de l'utilisateur, 07/12/2026). La règle (`icon_choice`) est
+    commune à macOS et Windows ; l'icône de Windows reste fixe pour l'instant : à
+    vérifier en C. Cette image n'est pas *template* : elle est
     dessinée à chaque affichage, l'arc dans la couleur de texte de la barre des menus
     (`labelColor`, même gris que les icônes *template*, mesuré), le triangle en
     `systemOrange`. Elle remplace la pastille monochrome P1 de D1, qui attirait trop peu
@@ -880,6 +926,18 @@ change met le menu à jour d'après sa réponse.
   - **suspendu** pendant la veille et le verrouillage de session (y compris le
     changement d'utilisateur), avec une lecture immédiate au réveil et au
     déverrouillage.
+  - Pendant la veille, les changements de réseau et les nouveaux essais de découverte
+    attendent aussi le réveil, qui relance l'une et l'autre. En effet, Power Nap
+    réveille le Mac par moments sans signaler de réveil : avant, chacun de ces réveils
+    partiels relançait la découverte et la lecture des lecteurs (vu le 08/12/2026, choix
+    de l'utilisateur : les ignorer).
+- À chaque rafraîchissement (ouverture du menu comprise), les trois lignes à coche
+  (Son coupé, Lecture aléatoire, Répétition) sont comparées à l'état voulu et remises en
+  ordre, avec un avertissement dans le journal. Le 07/12/2026, « Son coupé » s'est
+  affichée cochée sous « Sonos injoignable » alors que Tinydial ne l'avait jamais
+  cochée (journal : aucune sourdine lue, menu jamais ouvert depuis une capture sans
+  coche). La cause n'est pas trouvée et ne se reproduit pas. Comme le menu n'est
+  réappliqué que quand son contenu change, la coche restait.
 - L'app Spotify locale et les coordinateurs Sonos sont relus en local aux mêmes moments
   (quelques ms par requête). La découverte SSDP n'est relancée que dans les cas prévus
   au §4 *Sonos* : au **réveil**, et après un **changement de réseau** (adresse IPv4
@@ -1596,10 +1654,36 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     l'ouverture (le menu changeait ligne par ligne) : corrigé, le menu attend sa
     lecture (§6), puis réessayé : OK.
   - Non testé ici : macOS 26 (images des lignes), écran non Retina, Windows.
-  - **À tester chez l'utilisateur** (Sonos) : menu et icône pendant la lecture sur le
-    groupe, volume changé depuis l'app Sonos (icône à jour en 15 s au plus), entrée TV
-    (commandes grisées), réveil après veille (Sonos retrouvées), changement de réseau
-    (Wi-Fi coupé puis rallumé : découverte 2 s après), permission Réseau local.
+  - **Essayé chez l'utilisateur avec les Sonos** (Arc Ultra et One, du 05 au 08/12/2026,
+    branche `sonos-checks`, rapport `SONOS-REPORT.md`). Tout est conforme :
+    - menu et icône pendant la lecture, sur une enceinte puis sur le groupe « Arc Ultra +
+      One » : titre, lecteur, volume, curseur et coches justes ;
+    - volume changé hors de Tinydial (comme le ferait l'app Sonos) : lu au relevé
+      suivant, 1,4 s après ;
+    - entrée TV : Précédent, Lecture, Suivant, Lecture aléatoire et Répétition grisés ;
+    - **Wi-Fi coupé puis rallumé** (08/12, version de `f38fd3a`, geste de l'utilisateur
+      dans le Centre de contrôle) :
+      - à la coupure, découverte 2,0 s après, en échec (« Network is unreachable »).
+        Les groupes connus sont gardés, sans ligne « Erreur : » ni triangle ;
+      - au retour, découverte **2,0 s après le dernier changement** : Sonos retrouvées
+        en 27 ms par l'enceinte connue, puis lecteurs relus ;
+    - **veille du Mac** (08/12) :
+      - au réveil, la découverte part dans la même milliseconde et retrouve les Sonos en
+        385 ms. Les lecteurs sont relus 0,6 s après le réveil ;
+      - au déverrouillage, relecture immédiate ;
+      - aucun relevé périodique pendant la veille. Mais pendant les réveils partiels du
+        Mac (Power Nap), chaque changement de réseau relançait la découverte et la
+        lecture des lecteurs, sans effet visible. Choix de l'utilisateur (08/12) : les
+        ignorer. Ces changements de réseau et les nouveaux essais de découverte
+        attendent maintenant le réveil (§6), commit `44cf021`, avec un test du
+        contrôleur (348 tests) ;
+      - vérifié le 12/12 avec cette version installée, sur une veille de 2 min 22 s :
+        deux réveils partiels (4 puis 5 changements de réseau) sans découverte ni
+        lecture. Au réveil, Sonos retrouvées en 342 ms ;
+    - redémarrage du Mac (05/12) : relance à l'ouverture de session, Sonos trouvées au
+      3e essai (après 5 puis 15 s) ;
+    - permission Réseau local : accordée sans invite visible, la découverte trouve les
+      Sonos.
 - ✅ **D5. Langues** (§1 *Langues*), avant D3 : tous les textes visibles (bulle, menu,
   messages d'erreur, journal exclu) dans un seul mécanisme de traduction, français et
   anglais ; langue lue au lancement (macOS : langues préférées ; Windows : langue de
@@ -1795,6 +1879,45 @@ les choix de l'utilisateur, notés ici avant le code.
     ⌃⌥S, 14 appuis jusqu'à 8 par seconde, alternent sans erreur ; Répétition par le menu,
     oui puis non. État final : aléatoire activé, répétition désactivée (comme avant) ;
     volume laissé à 38 % (choix de l'utilisateur). Rapport : `G1-REPORT.md`.
+  - **Essais Sonos** (du 05 au 08/12/2026, Arc Ultra et One, branche `sonos-checks`,
+    version de `dev` installée, puis celle de la branche ; rapport `SONOS-REPORT.md`) :
+    - sourdine de groupe : `SetGroupMute` sur le coordinateur, relue juste ; un membre
+      répond 701. Volume ± pendant la sourdine la lève (`SetGroupMute(0)` avant le
+      snapshot), aussi au milieu d'une rafale. Groupe « Arc Ultra + One » : les deux
+      enceintes suivent le volume du groupe ;
+    - aléatoire et répétition sur une file Sonos : `SetPlayMode` d'une moitié du mode,
+      bulles ~80 ms après la touche ; sur une radio (Sonos Radio) : **712**, bulle
+      « Action non disponible sur cette source » ;
+    - entrée TV : sourdine et volume marchent ; Lecture/Pause, aléatoire et répétition
+      refusés sans envoi, bulle d'erreur ~50 ms après la touche ; menu : Précédent,
+      Lecture, Suivant, Lecture aléatoire et Répétition grisés ;
+    - menu pendant la lecture (une enceinte, puis le groupe) : titre, lecteur et
+      volume, curseur, coches justes, tout actif ;
+    - **Spotify Connect** : `SetPlayMode` accepté (pas de 712) et relayé à Spotify, mais
+      relu `NORMAL` : la bascule activait toujours, coches vides. Corrigé selon le choix
+      de l'utilisateur (§4) : par l'app quand elle pilote le groupe, sinon refus et lignes
+      grisées (commit `a6fbcc2`, 3 tests de plus ; `--tray-remote` : `view connect`).
+      Vérifié sur le groupe : l'aléatoire bascule par l'app (bulle 69–84 ms après la
+      touche, coches justes) ; Spotify quitté, refus et lignes grisées. En lecture
+      automatique (morceaux proposés après la fin d'un album), Spotify ignore
+      l'aléatoire, quel que soit le chemin : l'app répond « ok » sans l'appliquer ;
+    - défaut vu par l'utilisateur (07/12) : « Son coupé » cochée sous « Sonos
+      injoignable ». Les coches sont maintenant remises en ordre à chaque
+      rafraîchissement (§6, commit `adc8284`) ;
+    - triangle et ligne « Erreur : » : nouvelle règle de l'utilisateur (07/12, §5,
+      §6 *Icône*), commit `04961b0` ;
+    - réponses de l'utilisateur (07/12) aux questions des essais : pas de grisé d'avance
+      sur une radio ; Précédent sur une radio → « Action non disponible sur cette
+      source » (commit `29411a5`, test avec un faux serveur à plusieurs réponses) ;
+      libellé « SetPlayMode refused (UPnP 712) » dans le journal ; lecture automatique
+      de Spotify : limite connue (§4, README, commit `a038044`) ;
+    - **Précédent sur une radio**, essayé le 08/12 avec la version de `f38fd3a`, sur
+      l'Arc Ultra (Sonos Radio), par la touche ⌃⌥⌘← : position au-delà de 3 s, donc
+      `Seek`, qui répond 701. Bulle « Action non disponible sur cette source » 84 ms
+      après la touche, vue par l'utilisateur. Journal : « Seek refused (UPnP 701) on a
+      Stream source ». Le cas `Previous`, sous 3 s, n'est couvert que par le test ;
+    - Sonos remises en état le 08/12, au choix de l'utilisateur : deux groupes séparés
+      (leur état normal), Arc Ultra à 32 % et One à 12 %, mode `NORMAL`, sans sourdine.
 - ⏳ **G2. Touches média du clavier** (⏯, ⏭, ⏮, et peut-être les touches de volume) :
   faisabilité sur macOS (event tap et permission Accessibilité, ou autre voie) et
   Windows, choix de l'utilisateur (quelles touches, réglage activé ou non par défaut,

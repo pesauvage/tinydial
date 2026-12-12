@@ -116,6 +116,9 @@ pub struct TrayView {
     /// Shuffle and repeat, when known (G1).
     pub shuffle: Option<bool>,
     pub repeat: Option<bool>,
+    /// Shuffle and repeat cannot be switched: a Spotify Connect group that
+    /// the local app does not drive (SPEC §4).
+    pub switches_locked: bool,
     /// The last error, until the next success (SPEC §5).
     pub error: Option<String>,
     /// The Automation permission for Spotify was refused (`-1743`).
@@ -181,11 +184,13 @@ pub struct MenuSpec {
 
 /// The menu for `view` (SPEC §6, *Variantes de l'en-tête*): the commands
 /// are greyed without a target; Previous, Play/Pause, Next, Shuffle and
-/// Repeat also for a Sonos group on its TV or line-in input; the slider
+/// Repeat also for a Sonos group on its TV or line-in input; Shuffle and
+/// Repeat also when locked (Spotify Connect driven elsewhere); the slider
 /// until the volume is known.
 pub fn menu_spec(view: &TrayView) -> MenuSpec {
     let has_target = matches!(view.header, Header::Target { .. });
     let controls = has_target && view.transport != Transport::NoControls;
+    let switches = controls && !view.switches_locked;
     let (volume, muted) = match view.header {
         Header::Target { volume, muted, .. } => (volume, muted),
         _ => (None, false),
@@ -205,11 +210,26 @@ pub fn menu_spec(view: &TrayView) -> MenuSpec {
         play_pause: if view.transport == Transport::Playing { PlayPauseLine::Pause } else { PlayPauseLine::Play },
         play_pause_enabled: controls,
         next_enabled: controls,
-        shuffle: controls && view.shuffle == Some(true),
-        shuffle_enabled: controls,
-        repeat: controls && view.repeat == Some(true),
-        repeat_enabled: controls,
+        shuffle: switches && view.shuffle == Some(true),
+        shuffle_enabled: switches,
+        repeat: switches && view.repeat == Some(true),
+        repeat_enabled: switches,
     }
+}
+
+/// The check lines whose state on screen, `shown` (« Son coupé », « Lecture
+/// aléatoire », « Répétition »), differs from `spec`: each line's name and
+/// the state it should have. Only Tinydial sets them, yet the menu once
+/// showed « Son coupé » checked without a target, its state unchanged since
+/// (07/12/2026): every refresh compares and sets them back (SPEC §6).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn drifted_checks(spec: &MenuSpec, shown: [bool; 3]) -> Vec<(&'static str, bool)> {
+    [("mute", spec.muted), ("shuffle", spec.shuffle), ("repeat", spec.repeat)]
+        .into_iter()
+        .zip(shown)
+        .filter(|((_, wanted), on)| wanted != on)
+        .map(|(line, _)| line)
+        .collect()
 }
 
 /// Which tray image to show (SPEC §6 *Icône*).
@@ -218,20 +238,26 @@ pub struct IconChoice {
     /// The volume in notches of 10 % (0 to 10), or `None` for the fixed
     /// knob: no target, or its volume not known yet.
     pub step: Option<u8>,
-    /// The orange warning replaces the knob: an error while the OSD is off
-    /// (SPEC §5 *Quand l'OSD est désactivé*).
+    /// The orange warning replaces the knob: nothing to control, or a
+    /// failed action while the OSD is off (SPEC §5 *Quand l'OSD est
+    /// désactivé*, §6 *Icône*).
     pub warning: bool,
 }
 
-/// The image for `view`. `osd_enabled`: the OSD shows the errors itself.
-/// Muted: the 0 % image (SPEC §6 *Icône*).
+/// The image for `view` (SPEC §6 *Icône*). Muted: the 0 % image. The
+/// warning: nothing to control (« Sonos injoignable », « Aucun lecteur
+/// trouvé »), the OSD on or off; or the error line of a failed action while
+/// the OSD is off (`osd_enabled`: the OSD shows the errors itself). A
+/// player to control shows no warning for the Sonos that do not answer:
+/// background failures leave no error line (choice of the user, 07/12/2026).
 pub fn icon_choice(view: &TrayView, osd_enabled: bool) -> IconChoice {
     let step = match view.header {
         Header::Target { muted: true, .. } => Some(0),
         Header::Target { volume: Some(volume), .. } => Some(volume_step(volume)),
         _ => None,
     };
-    IconChoice { step, warning: view.error.is_some() && !osd_enabled }
+    let nothing_to_control = matches!(view.header, Header::NoTarget(_));
+    IconChoice { step, warning: nothing_to_control || (view.error.is_some() && !osd_enabled) }
 }
 
 /// The notch of a volume: the nearest one, except that 0 and 10 are kept for
@@ -431,6 +457,13 @@ pub fn remote_open_menu(app: &AppHandle, seconds: f64, report: std::path::PathBu
     let _ = app.run_on_main_thread(move || macos::open_menu(seconds, report));
 }
 
+/// Dev tool: switches a check line (`mute`, `shuffle`, `repeat`) on screen
+/// only, as the menu once did by itself, for [`drifted_checks`].
+#[cfg(target_os = "macos")]
+pub fn remote_drift(line: String) {
+    dispatch2::DispatchQueue::main().exec_async(move || macos::drift(&line));
+}
+
 /// Dev tool: writes where the icon is, without opening the menu.
 #[cfg(target_os = "macos")]
 pub fn remote_locate_icon(report: std::path::PathBuf) {
@@ -532,6 +565,28 @@ mod tests {
     }
 
     #[test]
+    fn locked_switches_grey_shuffle_and_repeat_only() {
+        let view = TrayView { shuffle: Some(true), repeat: Some(true), switches_locked: true, ..playing() };
+        let spec = menu_spec(&view);
+        assert!(!spec.shuffle_enabled && !spec.repeat_enabled && !spec.shuffle && !spec.repeat);
+        assert!(
+            spec.previous_enabled && spec.play_pause_enabled && spec.next_enabled,
+            "Spotify Connect takes the transport commands"
+        );
+        assert!(spec.volume_enabled && spec.mute_enabled);
+    }
+
+    #[test]
+    fn checks_that_drifted_from_the_menu_are_found() {
+        let unreachable = menu_spec(&TrayView { header: Header::NoTarget(Text::SonosUnreachable.get()), ..playing() });
+        assert_eq!(drifted_checks(&unreachable, [true, false, false]), [("mute", false)], "the case seen on 07/12");
+        assert!(drifted_checks(&unreachable, [false; 3]).is_empty());
+
+        let view = TrayView { shuffle: Some(true), repeat: Some(false), ..playing() };
+        assert_eq!(drifted_checks(&menu_spec(&view), [false, false, true]), [("shuffle", true), ("repeat", false)]);
+    }
+
+    #[test]
     fn startup_and_no_player_grey_the_commands() {
         let searching = menu_spec(&TrayView::default());
         assert_eq!(searching.player, Text::Searching.get());
@@ -623,11 +678,25 @@ mod tests {
     }
 
     #[test]
-    fn the_warning_only_shows_when_the_osd_is_off() {
+    fn a_failed_action_shows_the_warning_only_when_the_osd_is_off() {
         let failed = TrayView { error: Some("Sonos injoignable".into()), ..playing() };
         assert_eq!(icon_choice(&failed, true), IconChoice { step: Some(5), warning: false });
         assert_eq!(icon_choice(&failed, false), IconChoice { step: Some(5), warning: true });
         assert!(!icon_choice(&playing(), false).warning);
+    }
+
+    #[test]
+    fn nothing_to_control_shows_the_warning_the_osd_on_or_off() {
+        for message in [Text::SonosUnreachable.get(), Text::NoPlayer.get()] {
+            let none = TrayView { header: Header::NoTarget(message), ..TrayView::default() };
+            for osd in [true, false] {
+                assert_eq!(icon_choice(&none, osd), IconChoice { step: None, warning: true }, "{message}, OSD {osd}");
+            }
+        }
+        // Spotify to control while the Sonos do not answer: no warning.
+        let spotify = TrayView { header: Header::Target { name: "Spotify".into(), volume: Some(38), muted: false }, ..playing() };
+        assert!(!icon_choice(&spotify, false).warning && !icon_choice(&spotify, true).warning);
+        assert!(!icon_choice(&TrayView::default(), false).warning, "startup: searching, no warning");
     }
 
     #[test]

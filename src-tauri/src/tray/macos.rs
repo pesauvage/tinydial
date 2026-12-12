@@ -661,16 +661,50 @@ pub fn open_menu(seconds: f64, report: std::path::PathBuf) {
 }
 
 /// Dev tool (`--tray-remote`): writes to `report` the status item's frame,
-/// in points from the top left of the screen: `icon X Y W H`.
+/// in points from the top left of the screen: `icon X Y W H`. The image
+/// shown goes next to it (extension `.png`), for when a menu bar manager
+/// hides the icon from `screencapture`.
 pub fn locate_icon(report: std::path::PathBuf) {
     TRAY.with(|t| {
         let Some(tray) = t.borrow().as_ref().map(|t| (t.mtm, t.status_item.button(t.mtm))) else { return };
         let (mtm, Some(button)) = tray else { return };
+        let png = button
+            .image()
+            .and_then(|image| image.TIFFRepresentation())
+            .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
+            .and_then(|rep| unsafe {
+                rep.representationUsingType_properties(
+                    objc2_app_kit::NSBitmapImageFileType::PNG,
+                    &objc2_foundation::NSDictionary::new(),
+                )
+            });
+        if let Some(png) = png {
+            let _ = std::fs::write(report.with_extension("png"), png.to_vec());
+        }
         let screen_h = objc2_app_kit::NSScreen::mainScreen(mtm).map_or(0.0, |s| s.frame().size.height);
         if let Some(f) = button.window().map(|w| w.frame()) {
             let top = screen_h - f.origin.y - f.size.height;
             let _ = std::fs::write(&report, format!("icon {} {} {} {}\n", f.origin.x, top, f.size.width, f.size.height));
         }
+    });
+}
+
+/// Dev tool (`--tray-remote drift LINE`): switches a check line on screen
+/// only, its menu content unchanged.
+pub fn drift(line: &str) {
+    TRAY.with(|t| {
+        let Some(tray) = t.borrow().as_ref().map(|t| (t.items.mute.clone(), t.items.shuffle.clone(), t.items.repeat.clone()))
+        else {
+            return;
+        };
+        let item = match line {
+            "mute" => tray.0,
+            "shuffle" => tray.1,
+            "repeat" => tray.2,
+            _ => return warn!("tray remote: unknown line {line:?}"),
+        };
+        let on = item.state() == NSControlStateValueOn;
+        item.setState(if on { NSControlStateValueOff } else { NSControlStateValueOn });
     });
 }
 
@@ -717,10 +751,30 @@ impl Tray {
         if self.shown_spec.as_ref() != Some(&spec) {
             self.apply_menu(&spec);
             self.shown_spec = Some(spec);
+        } else {
+            self.fix_checks(&spec);
         }
         if self.shown_icon != Some(icon) {
             self.apply_icon(icon);
             self.shown_icon = Some(icon);
+        }
+    }
+
+    /// Sets back a check line that no longer shows `spec`'s state
+    /// ([`super::drifted_checks`]), with a warning: the menu is applied only
+    /// when its content changes, so such a check would stay.
+    fn fix_checks(&self, spec: &MenuSpec) {
+        let items = &self.items;
+        let lines = [&items.mute, &items.shuffle, &items.repeat];
+        let shown = lines.map(|item| item.state() == NSControlStateValueOn);
+        for (line, wanted) in super::drifted_checks(spec, shown) {
+            warn!("tray menu: the {line} line was {}, set back", if wanted { "unchecked" } else { "checked" });
+            let item = match line {
+                "mute" => &items.mute,
+                "shuffle" => &items.shuffle,
+                _ => &items.repeat,
+            };
+            item.setState(if wanted { NSControlStateValueOn } else { NSControlStateValueOff });
         }
     }
 

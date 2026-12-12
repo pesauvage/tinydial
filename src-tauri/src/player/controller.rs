@@ -186,7 +186,7 @@ enum Header {
 }
 
 /// What the tray shows of a target: playing or not, its title, and its
-/// mute (Sonos), shuffle and repeat when known.
+/// mute (Sonos), shuffle and repeat when known, or locked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct TargetStatus {
     transport: Transport,
@@ -194,6 +194,7 @@ struct TargetStatus {
     muted: Option<bool>,
     shuffle: Option<bool>,
     repeat: Option<bool>,
+    switches_locked: bool,
 }
 
 /// The series a pending discovery retry belongs to.
@@ -279,6 +280,7 @@ pub struct Controller<P> {
     /// … which just ended: tell the port once the view is published.
     menu_ready: bool,
     /// The Mac sleeps, or the session is locked: no polling (SPEC §6).
+    /// Asleep, network changes and discovery retries also wait for the wake.
     sleeping: bool,
     locked: bool,
     /// A network change was seen: discovery when it settles.
@@ -378,7 +380,7 @@ impl<P: Port> Controller<P> {
     fn deadline_except_poll(&self) -> Option<Instant> {
         let volume = self.volume.as_ref().and_then(|v| v.machine.deadline());
         let watch = self.watch.as_ref().and_then(|w| w.due);
-        let retry = self.discovery_retry.map(|(at, _)| at);
+        let retry = self.discovery_retry.filter(|_| !self.sleeping).map(|(at, _)| at);
         [volume, watch, retry, self.network_settle_at].into_iter().flatten().min()
     }
 
@@ -448,11 +450,19 @@ impl<P: Port> Controller<P> {
         self.now = now;
         info!("system: {event:?}");
         match event {
-            SystemEvent::Sleep => self.sleeping = true,
+            SystemEvent::Sleep => {
+                self.sleeping = true;
+                // Power Nap wakes the Mac for a while without a Wake event:
+                // its network changes and the discovery retries wait for the
+                // real wake, which runs both (choice of the user, 08/12/2026).
+                self.network_settle_at = None;
+            }
             SystemEvent::Lock => self.locked = true,
             SystemEvent::Wake => {
                 self.sleeping = false;
                 if self.sonos_enabled {
+                    // This discovery replaces a retry held while asleep.
+                    self.discovery_retry = None;
                     self.discover_on_trigger();
                 }
                 self.refresh();
@@ -461,6 +471,7 @@ impl<P: Port> Controller<P> {
                 self.locked = false;
                 self.refresh();
             }
+            SystemEvent::NetworkChanged if self.sleeping => debug!("network changed while asleep: left to the wake"),
             SystemEvent::NetworkChanged => self.network_settle_at = Some(now + NETWORK_SETTLE),
         }
     }
@@ -503,7 +514,7 @@ impl<P: Port> Controller<P> {
                 self.port.submit(command);
             }
         }
-        if self.discovery_retry.is_some_and(|(at, _)| at <= now) {
+        if !self.sleeping && self.discovery_retry.is_some_and(|(at, _)| at <= now) {
             self.discovery_retry = None;
             // One in flight already: its result schedules the next try.
             if !self.discovering {
@@ -748,8 +759,12 @@ impl<P: Port> Controller<P> {
                 } else {
                     debug!("sonos discovery failed again{hint}: {}", f.detail);
                 }
-                self.local_network_denied = permission_hint;
-                self.set_error(&f.message, true);
+                // No error line: the header says it when nothing else can
+                // be controlled (choice of the user, 07/12/2026).
+                if self.local_network_denied != permission_hint {
+                    self.local_network_denied = permission_hint;
+                    self.publish();
+                }
             }
         }
         // For the header: at startup, when the Sonos come or go, and after a
@@ -926,14 +941,15 @@ impl<P: Port> Controller<P> {
         match result {
             Ok(status) => {
                 debug!(
-                    "status of {}: {:?}, {}, volume {}, muted {}, shuffle {}, repeat {} ({took} ms)",
+                    "status of {}: {:?}, {}, volume {}, muted {}, shuffle {}, repeat {}{} ({took} ms)",
                     self.name(&target),
                     status.transport,
                     status.track.as_ref().map_or_else(|| "no title".to_owned(), Track::to_string),
                     percent(status.volume),
                     flag(status.muted),
                     flag(status.shuffle),
-                    flag(status.repeat)
+                    flag(status.repeat),
+                    if status.switches_locked { " (locked)" } else { "" }
                 );
                 if target == Target::LocalSpotify {
                     self.automation_denied = false;
@@ -947,6 +963,7 @@ impl<P: Port> Controller<P> {
                     shown.muted = status.muted;
                     shown.shuffle = status.shuffle;
                     shown.repeat = status.repeat;
+                    shown.switches_locked = status.switches_locked;
                 }
             }
             Err(f) => {
@@ -1289,6 +1306,7 @@ impl<P: Port> Controller<P> {
             transport: status.transport,
             shuffle: status.shuffle,
             repeat: status.repeat,
+            switches_locked: status.switches_locked,
             error: self.last_error.clone(),
             automation_denied: self.automation_denied,
             local_network_denied: self.local_network_denied,
@@ -1791,19 +1809,25 @@ mod tests {
     }
 
     #[test]
-    fn a_working_discovery_clears_its_own_error_only() {
+    fn background_failures_leave_no_error_line() {
         let mut t = T::new(true);
-        let f = Failure::new("Sonos injoignable", "no route");
-        t.done(Outcome::Discovered { result: Err(f), asked: true, permission_hint: false }, 0);
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
-        t.done(Outcome::Discovered { result: Ok(1), asked: true, permission_hint: false }, 100);
-        assert_eq!(t.c.port().error, None);
-        // An action's error stays until an action succeeds.
+        t.done(Outcome::Discovered { result: lost(), asked: true, permission_hint: false }, 0);
+        assert_eq!(t.c.port().error, None, "the header says it (choice of the user, 07/12/2026)");
+        // An action that cannot reach the Sonos: its error line goes with
+        // the next discovery that works.
         t.press(Action::PlayPause, 200);
         t.done(Outcome::Snapshot(SnapshotPurpose::Action, players(TransportState::Playing, LocalSpotify::NotRunning)), 215);
-        let f = Failure::new("Action impossible sur cette enceinte", "UPnP 701");
+        let Err(f) = lost() else { unreachable!() };
         t.done(Outcome::PlayPaused(arc(), Err(f)), 260);
+        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
         t.done(Outcome::Discovered { result: Ok(1), asked: true, permission_hint: false }, 900);
+        assert_eq!(t.c.port().error, None);
+        // Another action's error stays until an action succeeds.
+        t.press(Action::PlayPause, 1000);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Action, players(TransportState::Playing, LocalSpotify::NotRunning)), 1015);
+        let f = Failure::new("Action impossible sur cette enceinte", "UPnP 701");
+        t.done(Outcome::PlayPaused(arc(), Err(f)), 1060);
+        t.done(Outcome::Discovered { result: Ok(1), asked: true, permission_hint: false }, 1900);
         assert_eq!(t.c.port().error.as_deref(), Some("Action impossible sur cette enceinte"));
     }
 
@@ -1814,7 +1838,8 @@ mod tests {
         t.commands();
         let f = Failure::new("Sonos injoignable", "SSDP search failed: No route to host");
         t.done(Outcome::Discovered { result: Err(f.clone()), asked: true, permission_hint: true }, 10);
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
+        assert_eq!(t.c.port().error, None);
+        assert!(t.c.port().view.as_ref().is_some_and(|v| v.local_network_denied), "the permission line stays");
         assert_eq!(t.c.deadline_except_poll(), Some(t.at(10) + DISCOVERY_RETRY[0]));
         assert_eq!(t.commands(), [Command::Snapshot(SnapshotPurpose::Header)]);
         t.tick(5010);
@@ -1966,7 +1991,7 @@ mod tests {
         t.done(discovered(lost(), false), 3000);
         assert_eq!(t.commands(), [Command::Snapshot(SnapshotPurpose::Header)]);
         assert_eq!(t.c.deadline_except_poll(), Some(t.at(8000)));
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
+        assert_eq!(t.c.port().error, None, "no error line: the header says it");
     }
 
     const HEADER: Command = Command::Snapshot(SnapshotPurpose::Header);
@@ -2071,13 +2096,11 @@ mod tests {
         t.tick(5_010);
         t.done(Outcome::Discovered { result: Err(f), asked: true, permission_hint: true }, 5_020);
         assert_eq!(t.c.deadline_except_poll(), Some(t.at(20_020)));
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
         // Allowed, but the firewall prompt is still open: the discovery works
         // and finds nothing (the B5 log). The empty series starts.
         t.tick(20_020);
         t.done(discovered(Ok(0), true), 22_520);
         assert_eq!(t.c.deadline_except_poll(), Some(t.at(27_520)));
-        assert_eq!(t.c.port().error, None, "the discovery works again");
         // Wi-Fi off: the failures' series again, every minute in the end,
         // whatever is left of the empty one.
         let mut at = 27_520;
@@ -2087,7 +2110,7 @@ mod tests {
             assert_eq!(t.c.deadline_except_poll(), Some(t.at(at + 1 + delay)));
             at += 1 + delay;
         }
-        assert_eq!(t.c.port().error.as_deref(), Some("Sonos injoignable"));
+        assert_eq!(t.c.port().error, None, "background failures: no error line");
         // Wi-Fi back, still no speaker: the empty series goes on (15 s, then
         // 60 s) and ends.
         for delay in [Some(15_000), Some(60_000), None] {
@@ -2257,6 +2280,42 @@ mod tests {
         t.c.on_system(SystemEvent::NetworkChanged, t.at(1000));
         t.tick(3000);
         assert_eq!(t.commands(), [HEADER]);
+    }
+
+    #[test]
+    fn asleep_network_changes_and_discovery_retries_wait_for_the_wake() {
+        // A network change just before the sleep, then those of Power Nap.
+        let mut t = started_playing();
+        t.c.on_system(SystemEvent::NetworkChanged, t.at(1000));
+        t.c.on_system(SystemEvent::Sleep, t.at(1500));
+        t.c.on_system(SystemEvent::NetworkChanged, t.at(20_000));
+        assert_eq!(t.c.deadline(), None, "nothing runs while asleep");
+        t.tick(30_000);
+        assert!(t.commands().is_empty());
+        t.c.on_system(SystemEvent::Wake, t.at(600_000));
+        assert_eq!(t.commands(), [Command::Discover, HEADER]);
+        t.c.on_system(SystemEvent::NetworkChanged, t.at(600_500));
+        assert_eq!(t.c.deadline_except_poll(), Some(t.at(600_500) + NETWORK_SETTLE), "awake: a network change counts again");
+
+        // A discovery retry held while asleep: the wake's discovery replaces it.
+        let mut t = started_playing();
+        t.c.on_system(SystemEvent::NetworkChanged, t.at(1000));
+        t.tick(3000);
+        assert_eq!(t.commands(), [Command::Discover, HEADER]);
+        let f = Failure::new("Sonos injoignable", "SSDP search failed: Network is unreachable");
+        t.done(discovered(Err(f), true), 3010);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 3020);
+        t.done(arc_status(Transport::Playing, Some(45)), 3040);
+        t.commands();
+        assert_eq!(t.c.deadline_except_poll(), Some(t.at(3010) + DISCOVERY_RETRY[0]));
+        t.c.on_system(SystemEvent::Sleep, t.at(4000));
+        assert_eq!(t.c.deadline(), None);
+        t.tick(60_000);
+        assert!(t.commands().is_empty());
+        t.c.on_system(SystemEvent::Wake, t.at(600_000));
+        assert_eq!(t.commands(), [Command::Discover, HEADER]);
+        t.tick(600_010);
+        assert!(t.commands().is_empty(), "no second discovery for the held retry");
     }
 
     #[test]

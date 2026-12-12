@@ -35,9 +35,11 @@ n'existe pas.
   (macOS : la bulle pilotée par des commandes écrites dans le fichier, pour les
   captures ; liste dans `dev.rs`).
 - Outil du tray : `cargo run -- --tray-remote FICHIER` (macOS) : le menu et l'icône dans
-  des états simulés (`view noplayer`, `volume 30`, `error …`, `osd off`), `locate`
-  (position de l'icône) et `open SECONDES`, qui ouvre le menu et donne son cadre pour
-  `screencapture -R`. **Un menu ouvert prend la souris et le clavier** : prévenir
+  des états simulés (`view noplayer`, `view connect`, `volume 30`, `error …`, `osd off`),
+  `drift mute` (inverse une coche dans AppKit seulement), `locate` (position de l'icône,
+  et son image dans `FICHIER.png` : le gestionnaire de barre des menus de l'utilisateur
+  la cache à `screencapture`) et `open SECONDES`, qui ouvre le menu et donne son cadre
+  pour `screencapture -R`. **Un menu ouvert prend la souris et le clavier** : prévenir
   l'utilisateur et attendre son accord avant tout `open`.
 - Langue : Tinydial suit celle du système (§1 *Langues*). Pour le voir en anglais, ajouter
   `-AppleLanguages '(en)'` après les arguments (Tinydial seul, rien ne change dans

@@ -439,7 +439,7 @@ mod tests {
 /// are ignored.
 /// - `view NAME`: a preset, among `playing`, `paused`, `searching`,
 ///   `noplayer`, `unreachable`, `tv`, `error`, `automation`, `localnet`,
-///   `muted` (G1);
+///   `muted` (G1), `connect` (shuffle and repeat locked);
 /// - `volume N` or `volume none`: the target's volume;
 /// - `mute on|off`, `shuffle on|off|none`, `repeat on|off|none` (G1);
 /// - `track TITLE | ARTIST`, `track TITLE` or `track none`, `player NAME`:
@@ -449,7 +449,11 @@ mod tests {
 /// - `open SECONDS`: opens the menu, as a click does, for that long, and
 ///   writes the menu's window number and the icon's frame next to FILE
 ///   (extension `.out`), for `screencapture`;
-/// - `locate`: writes the icon's frame there, without opening the menu.
+/// - `locate`: writes the icon's frame there, and its image next to FILE
+///   (extension `.png`, the icon even hidden by a menu bar manager), without
+///   opening the menu;
+/// - `drift mute|shuffle|repeat`: switches that check line on screen only,
+///   as the menu once did by itself (the next refresh sets it back).
 #[cfg(target_os = "macos")]
 fn tray_remote(app: &AppHandle, path: &std::path::Path) {
     use crate::tray::{self, Header, NowPlaying, Transport, TrayView};
@@ -474,6 +478,7 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
             "noplayer" => TrayView { header: Header::NoTarget(Text::NoPlayer.get()), ..TrayView::default() },
             "unreachable" => TrayView { header: Header::NoTarget(Text::SonosUnreachable.get()), ..TrayView::default() },
             "tv" => TrayView { track: None, transport: Transport::NoControls, ..playing },
+            "connect" => TrayView { switches_locked: true, ..playing },
             "error" => TrayView { error: Some(Text::SonosUnreachable.get().into()), ..playing },
             "automation" => TrayView {
                 header: Header::Target { name: "Spotify".into(), volume: None, muted: false },
@@ -537,6 +542,10 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
                 "osd" => osd = rest != "off",
                 "locate" => {
                     tray::remote_locate_icon(path.with_extension("out"));
+                    continue;
+                }
+                "drift" => {
+                    tray::remote_drift(rest.to_owned());
                     continue;
                 }
                 "open" => {
