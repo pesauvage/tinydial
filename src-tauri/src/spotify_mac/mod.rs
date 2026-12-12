@@ -35,6 +35,13 @@
 //! - A read right after a write can return an intermediate value: [`volume`]
 //!   waits until [`REREAD_DELAY`] has passed since the last write, and
 //!   [`state`] flags its volume with [`PlayerState::volume_settling`].
+//!
+//! # Shuffle and repeat
+//! A write lands at once, but Spotify reads back the old value for a while:
+//! 120 to 250 ms, sometimes more than 300 ms (measured in G1, 03/12/2026).
+//! For [`SETTING_AUTHORITY`] after a write, [`setting`] gives the value
+//! written instead of reading it: a second press right after the first
+//! switches back, and the menu does not show the old value.
 
 mod apple_events;
 
@@ -68,6 +75,11 @@ mod code {
     pub const NAME: FourCc = four_cc(b"pnam");
     pub const ARTIST: FourCc = four_cc(b"pArt");
     pub const ID: FourCc = four_cc(b"ID  ");
+    /// `shuffling` and `repeating`, booleans (G1). No « repeat one » in the
+    /// dictionary; `shuffling enabled` and `repeating enabled` share one
+    /// code (`pReE`) and are not used.
+    pub const SHUFFLING: FourCc = four_cc(b"pShu");
+    pub const REPEATING: FourCc = four_cc(b"pRep");
 
     pub const PLAYING: FourCc = four_cc(b"kPSP");
     pub const PAUSED: FourCc = four_cc(b"kPSp");
@@ -304,6 +316,70 @@ pub fn set_volume(target: u8) -> Result<(), SpotifyError> {
     result
 }
 
+/// Shuffle or repeat, Spotify's two boolean settings (SPEC §4 *Couper le
+/// son, lecture aléatoire et répétition*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Shuffling,
+    Repeating,
+}
+
+impl Setting {
+    fn index(self) -> usize {
+        match self {
+            Setting::Shuffling => 0,
+            Setting::Repeating => 1,
+        }
+    }
+
+    fn code(self) -> FourCc {
+        match self {
+            Setting::Shuffling => code::SHUFFLING,
+            Setting::Repeating => code::REPEATING,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Setting::Shuffling => "shuffling",
+            Setting::Repeating => "repeating",
+        }
+    }
+}
+
+/// Whether Spotify shuffles, or repeats (the playlist or album). Right
+/// after a write, the value written ([`SETTING_AUTHORITY`]).
+pub fn setting(setting: Setting) -> Result<bool, SpotifyError> {
+    let start = Instant::now();
+    let written = LAST_SETTING_WRITE.lock().unwrap_or_else(PoisonError::into_inner)[setting.index()];
+    if let (Some(value), Some((_, at))) = (recent_write(written, start), written) {
+        if is_running() {
+            let ago = start.saturating_duration_since(at).as_millis();
+            debug!("spotify app: {} {value} (written {ago} ms ago, not read)", setting.name());
+            return Ok(value);
+        }
+    }
+    let result = with_spotify(|spotify, _| bool_value(&spotify.get(&[setting.code()])));
+    match &result {
+        Ok(on) => debug!("spotify app: {} {on} in {} ms", setting.name(), start.elapsed().as_millis()),
+        Err(e) => log_failure(setting.name(), e, start),
+    }
+    result
+}
+
+/// Turns shuffle or repeat on or off.
+pub fn set_setting(setting: Setting, on: bool) -> Result<(), SpotifyError> {
+    let start = Instant::now();
+    let result = with_spotify(|spotify, _| {
+        let value = NSAppleEventDescriptor::descriptorWithBoolean(u8::from(on));
+        spotify.set(&[setting.code()], &value).map_err(SpotifyError::from_apple_event)
+    });
+    let mut written = LAST_SETTING_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    written[setting.index()] = result.is_ok().then(|| (on, Instant::now()));
+    log_command(&format!("set {} {on}", setting.name()), &result, start);
+    result
+}
+
 /// Toggles play/pause.
 pub fn play_pause() -> Result<(), SpotifyError> {
     command("play/pause", code::PLAY_PAUSE)
@@ -327,6 +403,19 @@ fn command(action: &str, id: FourCc) -> Result<(), SpotifyError> {
     });
     log_command(action, &result, start);
     result
+}
+
+/// After writing shuffle or repeat, the value written stands for this long
+/// (see the module docs).
+pub const SETTING_AUTHORITY: Duration = Duration::from_secs(2);
+
+/// The last value written to each [`Setting`], and when.
+static LAST_SETTING_WRITE: Mutex<[Option<(bool, Instant)>; 2]> = Mutex::new([None, None]);
+
+/// The value written less than [`SETTING_AUTHORITY`] ago, if any.
+fn recent_write(written: Option<(bool, Instant)>, now: Instant) -> Option<bool> {
+    let (value, at) = written?;
+    (now.saturating_duration_since(at) < SETTING_AUTHORITY).then_some(value)
 }
 
 /// End of the last volume write; the lock also serializes calls.
@@ -413,6 +502,13 @@ fn int_value(reply: &Reply) -> Result<i32, SpotifyError> {
         .ok_or_else(|| SpotifyError::NotResponding(format!("not an integer: {value:?}")))
 }
 
+fn bool_value(reply: &Reply) -> Result<bool, SpotifyError> {
+    let value = reply.as_ref().map_err(|e| SpotifyError::from_apple_event(e.clone()))?;
+    apple_events::coerce(value, apple_events::TYPE_BOOLEAN)
+        .map(|flag| flag.booleanValue() != 0)
+        .ok_or_else(|| SpotifyError::NotResponding(format!("not a boolean: {value:?}")))
+}
+
 fn enum_value(reply: &Reply) -> Result<FourCc, SpotifyError> {
     let value = reply.as_ref().map_err(|e| SpotifyError::from_apple_event(e.clone()))?;
     apple_events::coerce(value, apple_events::TYPE_ENUMERATED)
@@ -494,6 +590,15 @@ mod tests {
         assert_eq!(position_from_secs(0.0), Some(Duration::ZERO));
         assert_eq!(position_from_secs(-1.0), None);
         assert_eq!(position_from_secs(f64::NAN), None);
+    }
+
+    #[test]
+    fn a_recent_setting_write_stands_for_two_seconds() {
+        let t0 = Instant::now();
+        assert_eq!(recent_write(None, t0), None);
+        assert_eq!(recent_write(Some((false, t0)), t0 + Duration::from_millis(300)), Some(false));
+        assert_eq!(recent_write(Some((true, t0)), t0 + Duration::from_millis(1999)), Some(true));
+        assert_eq!(recent_write(Some((true, t0)), t0 + SETTING_AUTHORITY), None);
     }
 
     #[test]

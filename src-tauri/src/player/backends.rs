@@ -1,8 +1,8 @@
 //! The real backends behind [`super::executor`]'s traits.
 
-use crate::sonos::{self, Group, PlayPause, Previous, Sonos, SonosError, Source, Track};
+use crate::sonos::{self, Group, PlayMode, PlayPause, Previous, Sonos, SonosError, Source, Track};
 
-use super::executor::{Failure, NowPlaying, SonosBackend, SpotifyBackend};
+use super::executor::{Failure, NowPlaying, SonosBackend, SpotifyBackend, Switch};
 
 /// The Sonos backend, created on first use: on the worker thread, outside
 /// any tokio context, as `Sonos` requires.
@@ -72,6 +72,25 @@ impl SonosBackend for LazySonos {
     fn previous(&mut self, group: &Group) -> Result<Previous, SonosError> {
         self.get()?.previous(group)
     }
+
+    fn group_mute(&mut self, group: &Group) -> Result<bool, SonosError> {
+        self.get()?.group_mute(group)
+    }
+
+    fn set_group_mute(&mut self, group: &Group, mute: bool) -> Result<(), SonosError> {
+        self.get()?.set_group_mute(group, mute)
+    }
+
+    fn play_mode(&mut self, group: &Group) -> Result<PlayMode, SonosError> {
+        self.get()?.play_mode(group)
+    }
+
+    fn switch_play_mode(&mut self, group: &Group, switch: Switch) -> Result<PlayMode, SonosError> {
+        self.get()?.change_play_mode(group, |mode| match switch {
+            Switch::Shuffle => mode.with_shuffle_switched(),
+            Switch::Repeat => mode.with_repeat_switched(),
+        })
+    }
 }
 
 /// The local Spotify app: Apple Events on macOS, the media controls and the
@@ -81,9 +100,16 @@ pub struct LocalSpotifyApp;
 
 #[cfg(any(target_os = "macos", windows))]
 mod local {
-    use super::{Failure, LocalSpotifyApp, NowPlaying, SpotifyBackend};
+    use super::{Failure, LocalSpotifyApp, NowPlaying, SpotifyBackend, Switch};
     use crate::player::executor::FailureKind;
-    use crate::spotify_app::{self as app, Playback, SpotifyError};
+    use crate::spotify_app::{self as app, Playback, Setting, SpotifyError};
+
+    fn setting(switch: Switch) -> Setting {
+        match switch {
+            Switch::Shuffle => Setting::Shuffling,
+            Switch::Repeat => Setting::Repeating,
+        }
+    }
 
     fn failure(error: SpotifyError) -> Failure {
         let kind = match error {
@@ -134,6 +160,14 @@ mod local {
         fn previous(&mut self) -> Result<(), Failure> {
             app::previous().map_err(failure)
         }
+
+        fn switch(&mut self, switch: Switch) -> Result<bool, Failure> {
+            app::setting(setting(switch)).map_err(failure)
+        }
+
+        fn set_switch(&mut self, switch: Switch, on: bool) -> Result<(), Failure> {
+            app::set_setting(setting(switch), on).map_err(failure)
+        }
     }
 }
 
@@ -177,6 +211,14 @@ impl SpotifyBackend for LocalSpotifyApp {
     }
 
     fn previous(&mut self) -> Result<(), Failure> {
+        Err(not_running())
+    }
+
+    fn switch(&mut self, _switch: Switch) -> Result<bool, Failure> {
+        Err(not_running())
+    }
+
+    fn set_switch(&mut self, _switch: Switch, _on: bool) -> Result<(), Failure> {
         Err(not_running())
     }
 }

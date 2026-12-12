@@ -1,6 +1,6 @@
 //! Launch at login (SPEC §7 *Lancement au démarrage*).
 //!
-//! - macOS: the app's login item (`SMAppService.mainApp`, macOS 13+), listed
+//! - macOS: the app's login item (`SMAppService.mainApp`), listed
 //!   in System Settings → General → Login Items → « Open at Login ». Its
 //!   status follows that list exactly: removing Tinydial there turns it off.
 //!   Only for an app in `/Applications` or `~/Applications`: elsewhere

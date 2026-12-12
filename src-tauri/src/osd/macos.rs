@@ -1,9 +1,9 @@
 //! macOS OSD: a borderless, non-activating `NSPanel` at the status-bar level.
 //! It joins every Space, shows above full-screen apps and lets clicks
-//! through. Its background is Liquid Glass (`NSGlassEffectView`, macOS 26+)
-//! or a HUD blur before. Both follow the system's appearance, transparency
-//! and contrast settings by themselves (checked on screen, D4): Tinydial sets
-//! no tint and draws no background over them.
+//! through. Its background is Liquid Glass (`NSGlassEffectView`), which
+//! follows the system's appearance, transparency and contrast settings by
+//! itself (checked on screen, D4): Tinydial sets no tint and draws no
+//! background over it.
 //!
 //! Lines too long for the bubble scroll with Core Animation: each line is a
 //! text layer in a clipping view whose layer is masked by a horizontal
@@ -17,23 +17,22 @@ use std::time::Instant;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool};
+use objc2::runtime::AnyObject;
 use objc2::{msg_send, AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezierPath, NSColor, NSEvent, NSFont,
+    NSBackingStoreType, NSColor, NSEvent, NSFont,
     NSFontAttributeName, NSGlassEffectView, NSGlassEffectViewStyle, NSImage, NSImageAlignment,
-    NSImageResizingMode, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode,
+    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode,
     NSAttributedStringNSExtendedStringDrawing, NSMenu, NSMenuItem, NSPanel, NSScreen,
     NSStringDrawingOptions, NSTextAlignment, NSTextField,
-    NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
     NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::CFType;
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSDictionary, NSEdgeInsets, NSNumber, NSPoint, NSRect,
+    NSArray, NSAttributedString, NSDictionary, NSNumber, NSPoint, NSRect,
     NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 use objc2_quartz_core::{
@@ -41,9 +40,9 @@ use objc2_quartz_core::{
     CAKeyframeAnimation, CALayer, CAMediaTiming,
     CAMediaTimingFunction, CATextLayer, CATransaction,
 };
-use tracing::{debug, info};
+use tracing::debug;
 
-use super::layout::{self, Frame, Kind, Layout, ScrollPlan, Strip, MACOS};
+use super::layout::{self, Frame, Kind, ScrollPlan, Strip, MACOS};
 use super::{is_current, OsdContent, OsdIcon, Style, ENTRY_SECS, EXIT_SECS, REDUCED_ENTRY_SECS};
 use crate::messages;
 
@@ -69,14 +68,8 @@ const LABEL_PADDING: f64 = 2.0;
 /// Scrolling lines get this much room above and below for accents and
 /// descenders (the fades are horizontal).
 const CLIP_SLACK: f64 = 3.0;
-/// Hairline around the blur of macOS 13–15.
-const HAIRLINE: f64 = 0.5;
-/// `NSImageResizingModeStretch` (no named constant in objc2-app-kit).
-const RESIZE_STRETCH: NSImageResizingMode = NSImageResizingMode(1);
 /// Fade steps: one per frame at 60 Hz, only while a fade runs.
 const FADE_STEP_SECS: f64 = 1.0 / 60.0;
-/// Forces the macOS 13–15 background, to look at it on a newer Mac.
-const NO_GLASS_ENV: &str = "TINYDIAL_OSD_NO_GLASS";
 
 /// A line that scrolls when it overflows. The text is Core Animation text
 /// layers, so that all of it is drawn (AppKit draws a label only where it
@@ -109,7 +102,7 @@ struct StripLayers {
 /// the accent colour is read again.
 struct Colors {
     /// Under the lines' vibrant appearance in the glass (what AppKit draws
-    /// before its vibrancy filter), under a plain one over the blur.
+    /// before its vibrancy filter).
     primary: Retained<CGColor>,
     secondary: Retained<CGColor>,
     /// Under the bubble's appearance (the bar is not vibrant).
@@ -119,11 +112,9 @@ struct Colors {
 
 struct Osd {
     panel: Retained<NSPanel>,
-    /// The Liquid Glass background (macOS 26+), whose corners follow the height.
-    glass: Option<Retained<NSGlassEffectView>>,
-    /// The HUD blur before macOS 26, rounded by a mask image.
-    blur: Option<Retained<NSVisualEffectView>>,
-    /// Holds everything, inside the glass or over the blur.
+    /// The Liquid Glass background, whose corners follow the height.
+    glass: Retained<NSGlassEffectView>,
+    /// Holds everything, inside the glass.
     content: Retained<NSView>,
     icon: Retained<NSImageView>,
     /// Volume bar: a view hosting two Core Animation layers (track and fill).
@@ -146,8 +137,6 @@ struct Osd {
     showing_volume: bool,
     /// Where the bubble rests; the entry drop ends there.
     origin: NSPoint,
-    /// Height of the blur's mask image.
-    mask_height: f64,
     fade: Option<Fade>,
     /// Steps [`Osd::fade`]; runs only while a fade does.
     fade_timer: Option<Retained<NSTimer>>,
@@ -230,28 +219,10 @@ impl Osd {
         let content = NSView::new(mtm);
         // Layer-backed views animate on the render server (bar, scroll).
         content.setWantsLayer(true);
-        let use_glass = glass_available() && std::env::var_os(NO_GLASS_ENV).is_none();
-        let glass = use_glass.then(|| {
-            let glass = NSGlassEffectView::new(mtm);
-            glass.setStyle(NSGlassEffectViewStyle::Regular);
-            glass.setContentView(Some(&content));
-            panel.setContentView(Some(&glass));
-            glass
-        });
-        let blur = (!use_glass).then(|| {
-            let blur = NSVisualEffectView::new(mtm);
-            blur.setMaterial(NSVisualEffectMaterial::HUDWindow);
-            blur.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-            blur.setState(NSVisualEffectState::Active);
-            blur.setWantsLayer(true);
-            content.setAutoresizingMask(
-                NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-            );
-            blur.addSubview(&content);
-            panel.setContentView(Some(&blur));
-            blur
-        });
-        info!("osd: background {}", if use_glass { "NSGlassEffectView" } else { "NSVisualEffectView" });
+        let glass = NSGlassEffectView::new(mtm);
+        glass.setStyle(NSGlassEffectViewStyle::Regular);
+        glass.setContentView(Some(&content));
+        panel.setContentView(Some(&glass));
 
         let icon = NSImageView::new(mtm);
         icon.setImageAlignment(NSImageAlignment::AlignLeft);
@@ -293,7 +264,6 @@ impl Osd {
         Self {
             panel,
             glass,
-            blur,
             content,
             icon,
             bar,
@@ -306,7 +276,6 @@ impl Osd {
             scroll: None,
             showing_volume: false,
             origin: NSPoint::new(0.0, 0.0),
-            mask_height: 0.0,
             fade: None,
             fade_timer: None,
         }
@@ -341,13 +310,8 @@ impl Osd {
             match (texts.lines.get(index), layout.lines.get(index)) {
                 (Some(text), Some(frame)) => {
                     let (size, weight, secondary) = line_style(texts.kind, index);
-                    // In the glass, the empty label's colour sets its vibrancy
-                    // (it matches a native label there, not over the blur).
-                    let color = match (self.glass.is_some(), secondary) {
-                        (false, _) => NSColor::clearColor(),
-                        (true, true) => NSColor::secondaryLabelColor(),
-                        (true, false) => NSColor::labelColor(),
-                    };
+                    // The empty label's colour sets its vibrancy in the glass.
+                    let color = if secondary { NSColor::secondaryLabelColor() } else { NSColor::labelColor() };
                     line.label.setTextColor(Some(&color));
                     let color = if secondary { &colors.secondary } else { &colors.primary };
                     let style = TextStyle { font: font(size, weight), color, scale };
@@ -393,7 +357,7 @@ impl Osd {
             debug!("osd: {:?} {:.0}×{:.0}, overflows {overflows:?}, scroll {remaining:.2} s", texts.kind, layout.width, height);
         }
         self.shown = Some((texts.kind, texts.lines));
-        self.set_shape(&layout);
+        self.glass.setCornerRadius(layout.corner_radius);
         self.present(bubble_frame(layout.width, height, mtm));
         remaining.max(0.0)
     }
@@ -432,27 +396,6 @@ impl Osd {
         self.scroll = Some((Instant::now(), plan.total));
     }
 
-    /// Corners of the glass, or the blur's mask and hairline.
-    fn set_shape(&mut self, layout: &Layout) {
-        let radius = layout.corner_radius;
-        if let Some(glass) = &self.glass {
-            glass.setCornerRadius(radius);
-        }
-        if let Some(blur) = &self.blur {
-            if self.mask_height != layout.height {
-                blur.setMaskImage(Some(&rounded_mask(radius)));
-                self.mask_height = layout.height;
-            }
-            if let Some(layer) = self.content.layer() {
-                layer.setCornerRadius(radius);
-                layer.setBorderWidth(HAIRLINE);
-                let dark = is_dark(&self.panel.effectiveAppearance());
-                let hairline = NSColor::colorWithWhite_alpha(0.0, if dark { 0.6 } else { 0.12 });
-                layer.setBorderColor(Some(&hairline.CGColor()));
-            }
-        }
-    }
-
     fn set_bar(&mut self, frame: &Frame, height: f64, percent: u8, colors: &Colors) {
         self.bar.setFrame(to_rect(frame, height));
         self.bar.setHidden(false);
@@ -486,10 +429,7 @@ impl Osd {
     /// Dynamic colours, resolved under the right appearance (resolved
     /// outside it, the bar stayed black in dark mode).
     fn colors(&self) -> Colors {
-        let vibrant = self.lines[0].label.effectiveAppearance();
-        let lines = if self.glass.is_some() { Some(vibrant) } else { plain(&vibrant) };
-        let lines = lines.unwrap_or_else(|| self.content.effectiveAppearance());
-        let (primary, secondary) = resolved(&lines, || {
+        let (primary, secondary) = resolved(&self.lines[0].label.effectiveAppearance(), || {
             (NSColor::labelColor().CGColor(), NSColor::secondaryLabelColor().CGColor())
         });
         let (track, accent) = resolved(&self.content.effectiveAppearance(), || {
@@ -645,10 +585,10 @@ impl Line {
         // Wide enough for the whole text, centred on the line.
         let size = NSSize::new(size.width.max(frame.width), size.height);
         let y = (clip.height - size.height) / 2.0;
-        // The label's vibrancy, set by AppKit for its colour and appearance
-        // (none over the blur of macOS 13–15). AppKit updates it when the
-        // window displays: without that first, a line that just changed
-        // colour (player's name, then title) took the old one.
+        // The label's vibrancy, set by AppKit for its colour and appearance.
+        // AppKit updates it when the window displays: without that first, a
+        // line that just changed colour (player's name, then title) took the
+        // old one.
         if let Some(window) = self.label.window() {
             window.displayIfNeeded();
         }
@@ -843,35 +783,6 @@ fn reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-/// Plain light or dark, for a vibrant appearance.
-fn plain(appearance: &NSAppearance) -> Option<Retained<NSAppearance>> {
-    NSAppearance::appearanceNamed(unsafe {
-        if is_dark(appearance) { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua }
-    })
-}
-
-fn is_dark(appearance: &NSAppearance) -> bool {
-    let names = NSArray::from_slice(&[unsafe { NSAppearanceNameAqua }, unsafe { NSAppearanceNameDarkAqua }]);
-    appearance
-        .bestMatchFromAppearancesWithNames(&names)
-        .is_some_and(|name| &*name == unsafe { NSAppearanceNameDarkAqua })
-}
-
-/// Stretchable capsule mask for the blur of macOS 13–15. Clipping the view's
-/// layer instead leaves the window's rectangular edge visible at the corners.
-fn rounded_mask(radius: f64) -> Retained<NSImage> {
-    let side = radius * 2.0 + 1.0;
-    let draw = RcBlock::new(move |rect: NSRect| -> Bool {
-        NSColor::blackColor().set();
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius).fill();
-        Bool::YES
-    });
-    let mask = NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(side, side), false, &draw);
-    mask.setCapInsets(NSEdgeInsets { top: radius, left: radius, bottom: radius, right: radius });
-    mask.setResizingMode(RESIZE_STRETCH);
-    mask
-}
-
 /// Top centre of the screen that contains the mouse, 6 pt under the notch,
 /// or under the menu bar without one ([`layout::macos_top_offset`]).
 fn bubble_frame(width: f64, height: f64, mtm: MainThreadMarker) -> NSRect {
@@ -928,12 +839,10 @@ fn message_symbol(icon: OsdIcon) -> &'static str {
         OsdIcon::Pause => "pause.fill",
         OsdIcon::Next => "forward.fill",
         OsdIcon::Previous => "backward.fill",
+        OsdIcon::Muted => "speaker.slash.fill",
+        OsdIcon::Shuffle => "shuffle",
+        OsdIcon::Repeat => "repeat",
     }
-}
-
-/// `NSGlassEffectView` exists from macOS 26.
-fn glass_available() -> bool {
-    objc2::runtime::AnyClass::get(c"NSGlassEffectView").is_some()
 }
 
 // ---- `--osd-remote` (dev): known backgrounds and a system reference ----
@@ -1036,7 +945,7 @@ pub fn remote_menu(seconds: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messages::{Lang, BUBBLE_ERRORS};
+    use crate::messages::{Lang, Text, BUBBLE_ERRORS};
 
     /// SPEC §5, E-1: every bubble message fits on 2 lines at the default
     /// width and on 3 at the minimum, measured with the system font, in
@@ -1049,6 +958,29 @@ mod tests {
                 let at_minimum = wrapped_lines(message, MACOS.text_width(260.0));
                 assert!(at_default <= 2, "« {message} » takes {at_default} lines at 280 pt");
                 assert!(at_minimum <= 3, "« {message} » takes {at_minimum} lines at 260 pt");
+            }
+        }
+    }
+
+    /// The other messages hold on one line, even in the narrowest bubble:
+    /// they never scroll (G1 added Mute, Shuffle and Repeat).
+    #[test]
+    fn short_messages_fit_on_one_line() {
+        let messages = [
+            Text::Playing,
+            Text::Paused,
+            Text::StartOfTrack,
+            Text::Next,
+            Text::Previous,
+            Text::Muted,
+            Text::ShuffleOn,
+            Text::ShuffleOff,
+            Text::RepeatOn,
+            Text::RepeatOff,
+        ];
+        for lang in Lang::ALL {
+            for message in messages.map(|text| text.in_lang(lang)) {
+                assert_eq!(wrapped_lines(message, MACOS.text_width(260.0)), 1, "« {message} » at 260 pt");
             }
         }
     }

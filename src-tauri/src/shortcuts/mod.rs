@@ -32,17 +32,27 @@ pub enum Action {
     PlayPause,
     NextTrack,
     PrevTrack,
+    /// Mute or unmute (SPEC §4 *Couper le son*).
+    Mute,
+    /// Shuffle on or off.
+    Shuffle,
+    /// Repeat on or off.
+    Repeat,
 }
 
 impl Action {
     /// Every action, in the order of the config file. When two actions share
-    /// a shortcut, the first one in this order keeps it.
-    pub const ALL: [Action; 5] = [
+    /// a shortcut, the first one in this order keeps it. The Settings show
+    /// them in another order (SPEC §7).
+    pub const ALL: [Action; 8] = [
         Action::VolumeUp,
         Action::VolumeDown,
         Action::PlayPause,
         Action::NextTrack,
         Action::PrevTrack,
+        Action::Mute,
+        Action::Shuffle,
+        Action::Repeat,
     ];
 
     /// The action's key in the `[shortcuts]` table.
@@ -53,6 +63,9 @@ impl Action {
             Action::PlayPause => "play_pause",
             Action::NextTrack => "next_track",
             Action::PrevTrack => "prev_track",
+            Action::Mute => "mute",
+            Action::Shuffle => "shuffle",
+            Action::Repeat => "repeat",
         }
     }
 
@@ -73,6 +86,9 @@ impl Action {
             Action::PlayPause => &shortcuts.play_pause,
             Action::NextTrack => &shortcuts.next_track,
             Action::PrevTrack => &shortcuts.prev_track,
+            Action::Mute => &shortcuts.mute,
+            Action::Shuffle => &shortcuts.shuffle,
+            Action::Repeat => &shortcuts.repeat,
         }
     }
 
@@ -83,6 +99,9 @@ impl Action {
             Action::PlayPause => &mut shortcuts.play_pause,
             Action::NextTrack => &mut shortcuts.next_track,
             Action::PrevTrack => &mut shortcuts.prev_track,
+            Action::Mute => &mut shortcuts.mute,
+            Action::Shuffle => &mut shortcuts.shuffle,
+            Action::Repeat => &mut shortcuts.repeat,
         };
         *slot = text;
     }
@@ -557,7 +576,13 @@ mod tests {
             let planned = plan(&config::Shortcuts::defaults_for(platform), platform);
             let actions: Vec<Action> = planned.iter().map(|(action, _)| *action).collect();
             assert_eq!(actions, Action::ALL);
-            assert!(planned.iter().all(|(_, result)| result.is_ok()), "{planned:?}");
+            // Mute, Shuffle and Repeat have no default shortcut (SPEC §7).
+            for (action, result) in &planned {
+                match action {
+                    Action::Mute | Action::Shuffle | Action::Repeat => assert_eq!(result.as_ref().err(), Some(&Status::Unset)),
+                    _ => assert!(result.is_ok(), "{planned:?}"),
+                }
+            }
         }
     }
 
@@ -579,6 +604,9 @@ mod tests {
                 (Action::PlayPause, Some(Status::Conflict(Action::VolumeUp))),
                 (Action::NextTrack, Some(Status::Unset)),
                 (Action::PrevTrack, Some(Status::Conflict(Action::VolumeUp))),
+                (Action::Mute, Some(Status::Unset)),
+                (Action::Shuffle, Some(Status::Unset)),
+                (Action::Repeat, Some(Status::Unset)),
             ]
         );
     }
@@ -591,6 +619,9 @@ mod tests {
             play_pause: "Ctrl+Alt+Cmd+Upp".into(),
             next_track: "Alt+Up".into(),
             prev_track: String::new(),
+            mute: "Ctrl+Alt+Cmd+M".into(),
+            shuffle: "Ctrl+Alt+Cmd+Up".into(),
+            repeat: String::new(),
         };
         let planned = plan(&shortcuts, MAC);
         assert_eq!(
@@ -601,6 +632,9 @@ mod tests {
                 (Action::PlayPause, Some(Status::Invalid(ShortcutError::UnknownKey("Upp".into())))),
                 (Action::NextTrack, Some(Status::Invalid(ShortcutError::NeedsCmdOrCtrl))),
                 (Action::PrevTrack, Some(Status::Unset)),
+                (Action::Mute, None),
+                (Action::Shuffle, None),
+                (Action::Repeat, Some(Status::Unset)),
             ]
         );
     }
@@ -611,7 +645,7 @@ mod tests {
             volume_down: "Ctrl+Alt+Up".into(),
             ..config::Shortcuts::defaults_for(MAC)
         };
-        assert!(plan(&shortcuts, MAC).iter().all(|(_, result)| result.is_ok()));
+        assert!(plan(&shortcuts, MAC).iter().all(|(_, result)| !matches!(result, Err(Status::Conflict(_)))));
     }
 
     fn captured(code: &str, mods: &str) -> Captured {
@@ -711,7 +745,8 @@ mod tests {
         for action in Action::ALL {
             assert_eq!(Action::from_config_key(action.config_key()), Some(action));
         }
-        assert_eq!(Action::from_config_key("mute"), None);
+        assert_eq!(Action::from_config_key("mute"), Some(Action::Mute));
+        assert_eq!(Action::from_config_key("like"), None);
         let mut shortcuts = config::Shortcuts::defaults_for(MAC);
         Action::NextTrack.set_shortcut_text(&mut shortcuts, "Cmd+N".into());
         assert_eq!(shortcuts.next_track, "Cmd+N");

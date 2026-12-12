@@ -9,7 +9,17 @@
 //!
 //! macOS 27 hides the images of menu lines by default
 //! (`NSMenuItem.preferredImageVisibility`): Tinydial follows it (choice of the
-//! user, D2), except for the orange alert icons, forced visible.
+//! user, D2), except for the orange alert icons, forced visible. macOS 26
+//! shows them, and has no such property ([`has_image_visibility`]).
+//!
+//! The volume slider (G1) is a line with a view of ours: a small speaker, an
+//! `NSSlider`, a big speaker, as the Sound slider of Control Center. The menu
+//! stays open while it is dragged; a refresh does not move it meanwhile.
+//!
+//! Title, artist and player are lines with views of ours too ([`InfoLine`],
+//! G1): they take the menu's width and cut their text with « … », so that a
+//! long title does not widen the menu (choice of the user). The menu's width
+//! comes from the other lines and the shortcuts' column.
 
 use std::cell::RefCell;
 
@@ -18,16 +28,17 @@ use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSBitmapImageRep, NSColor, NSCompositingOperation, NSEventModifierFlags, NSGraphicsContext, NSImage,
-    NSImageCacheMode, NSImageSymbolConfiguration, NSMenu, NSMenuDelegate, NSMenuItem, NSRectFillUsingOperation,
-    NSStatusItem,
+    NSAccessibility, NSAutoresizingMaskOptions, NSBitmapImageRep, NSColor, NSCompositingOperation,
+    NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSGraphicsContext, NSImage,
+    NSFont, NSImageCacheMode, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMenu, NSMenuDelegate,
+    NSMenuItem, NSRectFillUsingOperation, NSSlider, NSStatusItem, NSTextField, NSView,
 };
 use objc2_core_graphics::{CGBlendMode, CGContext};
-use objc2_foundation::{ns_string, NSArray, NSData, NSRect, NSSize, NSString};
+use objc2_foundation::{ns_string, NSArray, NSData, NSPoint, NSRect, NSSize, NSString};
 use tauri_plugin_global_shortcut::Shortcut;
 use tracing::{debug, warn};
 
-use super::{key_equivalent, updates_text, IconChoice, MenuSpec, PlayPauseLine, TrayEvent};
+use super::{key_equivalent, IconChoice, MenuSpec, PlayPauseLine, TrayEvent};
 use crate::messages::Text;
 use crate::shortcuts::label::layout_char;
 use crate::shortcuts::Action;
@@ -63,6 +74,9 @@ const WARNING_IMAGE: (&[u8], &[u8]) =
 const TAG_PREVIOUS: isize = 1;
 const TAG_PLAY_PAUSE: isize = 2;
 const TAG_NEXT: isize = 3;
+const TAG_MUTE: isize = 4;
+const TAG_SHUFFLE: isize = 5;
+const TAG_REPEAT: isize = 6;
 const TAG_AUTOMATION: isize = 10;
 const TAG_LOCAL_NETWORK: isize = 11;
 const TAG_SETTINGS: isize = 20;
@@ -75,6 +89,9 @@ fn event_for(tag: isize) -> Option<TrayEvent> {
         TAG_PREVIOUS => TrayEvent::Command(Action::PrevTrack),
         TAG_PLAY_PAUSE => TrayEvent::Command(Action::PlayPause),
         TAG_NEXT => TrayEvent::Command(Action::NextTrack),
+        TAG_MUTE => TrayEvent::Command(Action::Mute),
+        TAG_SHUFFLE => TrayEvent::Command(Action::Shuffle),
+        TAG_REPEAT => TrayEvent::Command(Action::Repeat),
         TAG_AUTOMATION => TrayEvent::AllowAutomation,
         TAG_LOCAL_NETWORK => TrayEvent::AllowLocalNetwork,
         TAG_SETTINGS => TrayEvent::Settings,
@@ -90,6 +107,8 @@ pub struct HandlerIvars {
     /// The opening menu was refreshed already (`menuNeedsUpdate:` comes
     /// before `menuWillOpen:`, when AppKit calls it).
     refreshed: std::cell::Cell<bool>,
+    /// The slider's last value sent: a continuous slider repeats it.
+    volume_sent: std::cell::Cell<Option<u8>>,
 }
 
 define_class!(
@@ -105,6 +124,14 @@ define_class!(
         fn menu_action(&self, sender: &NSMenuItem) {
             if let Some(event) = event_for(sender.tag()) {
                 (self.ivars().on_event)(event);
+            }
+        }
+
+        #[unsafe(method(volumeChanged:))]
+        fn volume_changed(&self, sender: &NSSlider) {
+            let value = sender.doubleValue().round().clamp(0.0, 100.0) as u8;
+            if self.ivars().volume_sent.replace(Some(value)) != Some(value) {
+                (self.ivars().on_event)(TrayEvent::Volume(value));
             }
         }
     }
@@ -131,7 +158,11 @@ define_class!(
 
 impl Handler {
     fn new(mtm: MainThreadMarker, on_event: Box<dyn Fn(TrayEvent)>) -> Retained<Self> {
-        let ivars = HandlerIvars { on_event, refreshed: std::cell::Cell::new(false) };
+        let ivars = HandlerIvars {
+            on_event,
+            refreshed: std::cell::Cell::new(false),
+            volume_sent: std::cell::Cell::new(None),
+        };
         let this = mtm.alloc::<Self>().set_ivars(ivars);
         unsafe { msg_send![super(this), init] }
     }
@@ -163,11 +194,188 @@ struct Items {
     error: Retained<NSMenuItem>,
     automation: Retained<NSMenuItem>,
     local_network: Retained<NSMenuItem>,
-    track: Retained<NSMenuItem>,
-    player: Retained<NSMenuItem>,
+    track: InfoLine,
+    player: InfoLine,
+    volume: VolumeLine,
+    mute: Retained<NSMenuItem>,
     previous: Retained<NSMenuItem>,
     play_pause: Retained<NSMenuItem>,
     next: Retained<NSMenuItem>,
+    shuffle: Retained<NSMenuItem>,
+    repeat: Retained<NSMenuItem>,
+}
+
+/// The volume slider's line (SPEC §6, G1).
+struct VolumeLine {
+    item: Retained<NSMenuItem>,
+    slider: Retained<NSSlider>,
+    speakers: [Retained<NSImageView>; 2],
+}
+
+/// Width of the slider's line when the menu opens; it follows the menu's.
+const VOLUME_LINE_WIDTH: f64 = 240.0;
+const VOLUME_LINE_HEIGHT: f64 = 28.0;
+/// Margins of the line, as the menu's text.
+const VOLUME_LINE_INSET: f64 = 14.0;
+const SPEAKER_WIDTH: f64 = 20.0;
+const SPEAKER_GAP: f64 = 4.0;
+
+fn volume_line(mtm: MainThreadMarker, handler: &Handler) -> VolumeLine {
+    let (w, h) = (VOLUME_LINE_WIDTH, VOLUME_LINE_HEIGHT);
+    let view = NSView::initWithFrame(mtm.alloc(), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)));
+    view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    let speaker = |name: &str, x: f64, mask: NSAutoresizingMaskOptions| {
+        let frame = NSRect::new(NSPoint::new(x, 0.0), NSSize::new(SPEAKER_WIDTH, h));
+        let image = NSImageView::initWithFrame(mtm.alloc(), frame);
+        let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(12.0, 0.0);
+        image.setImage(symbol(name).and_then(|i| i.imageWithSymbolConfiguration(&config)).as_deref());
+        image.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        image.setAutoresizingMask(mask);
+        view.addSubview(&image);
+        image
+    };
+    let low = speaker("speaker.fill", VOLUME_LINE_INSET, NSAutoresizingMaskOptions::ViewMaxXMargin);
+    let high = speaker(
+        "speaker.wave.3.fill",
+        w - VOLUME_LINE_INSET - SPEAKER_WIDTH,
+        NSAutoresizingMaskOptions::ViewMinXMargin,
+    );
+    let x = VOLUME_LINE_INSET + SPEAKER_WIDTH + SPEAKER_GAP;
+    let slider = unsafe {
+        NSSlider::sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 100.0, Some(handler), Some(sel!(volumeChanged:)), mtm)
+    };
+    slider.setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(w - 2.0 * x, h)));
+    slider.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    slider.setContinuous(true);
+    slider.setEnabled(false);
+    slider.setAccessibilityLabel(Some(&NSString::from_str(Text::MenuVolume.get())));
+    view.addSubview(&slider);
+    let item = NSMenuItem::new(mtm);
+    item.setView(Some(&view));
+    VolumeLine { item, slider, speakers: [low, high] }
+}
+
+/// A greyed line of text drawn by Tinydial: the title and the artist, or the
+/// player and its hint (SPEC §6, G1). Its view takes the menu's width and
+/// cuts the text with « … »; it asks the menu for [`INFO_MIN_WIDTH`] only,
+/// or the hint's width, so that it never sets the menu's width otherwise.
+struct InfoLine {
+    item: Retained<NSMenuItem>,
+    view: Retained<NSView>,
+    icon: Option<Retained<NSImageView>>,
+    title: Retained<NSTextField>,
+    subtitle: Retained<NSTextField>,
+    /// Where the text starts when the menu shows its column of check marks.
+    text_x: f64,
+    /// The width asked of the menu, the subtitle shown and the column of
+    /// check marks, last laid out.
+    laid_out: std::cell::Cell<Option<(f64, bool, bool)>>,
+}
+
+/// Where the menu's own titles start, from the left of a line's view, and
+/// the margin on the right: measured on macOS 27, images hidden.
+const INFO_TEXT_X: f64 = 27.5;
+const INFO_RIGHT: f64 = 16.0;
+/// The column of check marks: the menu shows it only while a line is
+/// checked, and its titles move left by this much without it (macOS 27).
+const INFO_STATE_COLUMN: f64 = 13.5;
+/// The menu lays a view out a little narrower than itself (~5 pt on macOS
+/// 27): added to a width that must not be cut.
+const INFO_WHOLE_SLACK: f64 = 8.0;
+/// With the images of macOS 26: the image, then the text. Not measured (no
+/// such Mac in G1): to check there.
+const INFO_IMAGE_X: f64 = 26.0;
+const INFO_IMAGE_WIDTH: f64 = 18.0;
+const INFO_TEXT_X_WITH_IMAGE: f64 = 50.0;
+/// Below the slider's line: the menu's width never comes from these lines.
+const INFO_MIN_WIDTH: f64 = 160.0;
+const INFO_TITLE_HEIGHT: f64 = 22.0;
+const INFO_SUBTITLE_HEIGHT: f64 = 15.0;
+/// The subtitle sits this much above its band's centre, as the menu's own.
+const INFO_SUBTITLE_RAISE: f64 = 3.5;
+const INFO_SUBTITLE_FONT_SIZE: f64 = 11.0;
+
+fn info_line(mtm: MainThreadMarker, image: &str, images_shown: bool) -> InfoLine {
+    let view = NSView::initWithFrame(
+        mtm.alloc(),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(INFO_MIN_WIDTH, INFO_TITLE_HEIGHT)),
+    );
+    view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    let icon = images_shown.then(|| {
+        let icon = NSImageView::initWithFrame(mtm.alloc(), NSRect::ZERO);
+        icon.setImage(symbol(image).as_deref());
+        icon.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
+        view.addSubview(&icon);
+        icon
+    });
+    let label = |font: &NSFont| {
+        let label = NSTextField::labelWithString(ns_string!(""), mtm);
+        label.setFont(Some(font));
+        label.setTextColor(Some(&NSColor::tertiaryLabelColor()));
+        label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        label.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        view.addSubview(&label);
+        label
+    };
+    let title = label(&NSFont::menuFontOfSize(0.0));
+    let subtitle = label(&NSFont::menuFontOfSize(INFO_SUBTITLE_FONT_SIZE));
+    subtitle.setHidden(true);
+    let item = NSMenuItem::new(mtm);
+    item.setView(Some(&view));
+    item.setEnabled(false);
+    let text_x = if images_shown { INFO_TEXT_X_WITH_IMAGE } else { INFO_TEXT_X };
+    InfoLine { item, view, icon, title, subtitle, text_x, laid_out: std::cell::Cell::new(None) }
+}
+
+impl InfoLine {
+    /// Shows `title` and `subtitle`, cut to the menu's width when `whole_subtitle`
+    /// is false; else the subtitle asks for its whole width (the hint under
+    /// « Aucun lecteur trouvé », to be read whole, may widen the menu).
+    /// `state_column`: a line of the menu is checked, so its titles start
+    /// after the check marks' column.
+    fn set(&self, title: &str, subtitle: Option<&str>, whole_subtitle: bool, state_column: bool) {
+        let text_x = self.text_x(state_column);
+        self.title.setStringValue(&NSString::from_str(title));
+        self.subtitle.setStringValue(&NSString::from_str(subtitle.unwrap_or("")));
+        self.subtitle.setHidden(subtitle.is_none());
+        let min_width = if whole_subtitle && subtitle.is_some() {
+            let text = self.subtitle.intrinsicContentSize().width.ceil();
+            (text_x + text + INFO_RIGHT + INFO_WHOLE_SLACK).max(INFO_MIN_WIDTH)
+        } else {
+            INFO_MIN_WIDTH
+        };
+        self.lay_out(min_width, subtitle.is_some(), state_column);
+    }
+
+    fn text_x(&self, state_column: bool) -> f64 {
+        self.text_x - if state_column { 0.0 } else { INFO_STATE_COLUMN }
+    }
+
+    /// Sizes the view and places its parts. Only when the size changes: the
+    /// menu has stretched the view to its width meanwhile.
+    fn lay_out(&self, min_width: f64, subtitle: bool, state_column: bool) {
+        if self.laid_out.get() == Some((min_width, subtitle, state_column)) {
+            return;
+        }
+        self.laid_out.set(Some((min_width, subtitle, state_column)));
+        let text_x = self.text_x(state_column);
+        let height = INFO_TITLE_HEIGHT + if subtitle { INFO_SUBTITLE_HEIGHT } else { 0.0 };
+        self.view.setFrameSize(NSSize::new(min_width, height));
+        let text_width = (min_width - text_x - INFO_RIGHT).max(0.0);
+        // Not flipped: y goes up from the bottom; each text centred in its band.
+        let place = |view: &NSView, x: f64, width: f64, band_y: f64, band_height: f64, own_height: f64| {
+            let y = band_y + ((band_height - own_height) / 2.0).round();
+            view.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, own_height)));
+        };
+        let title_y = height - INFO_TITLE_HEIGHT;
+        place(&self.title, text_x, text_width, title_y, INFO_TITLE_HEIGHT, self.title.intrinsicContentSize().height);
+        let subtitle_height = self.subtitle.intrinsicContentSize().height;
+        place(&self.subtitle, text_x, text_width, INFO_SUBTITLE_RAISE, INFO_SUBTITLE_HEIGHT, subtitle_height);
+        if let Some(icon) = &self.icon {
+            let image_x = INFO_IMAGE_X - (self.text_x - text_x);
+            place(icon, image_x, INFO_IMAGE_WIDTH, title_y, INFO_TITLE_HEIGHT, INFO_TITLE_HEIGHT);
+        }
+    }
 }
 
 struct Tray {
@@ -181,8 +389,6 @@ struct Tray {
     warning_images: Vec<Option<Retained<NSImage>>>,
     shown_icon: Option<IconChoice>,
     shown_spec: Option<MenuSpec>,
-    /// `NSMenuItem.subtitle` exists (macOS 14+).
-    has_subtitle: bool,
     // Kept alive: the menu holds its delegate and targets weakly.
     _handler: Retained<Handler>,
     _container: muda::Menu,
@@ -199,10 +405,15 @@ fn symbol(name: &str) -> Option<Retained<NSImage>> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
 }
 
+/// `NSMenuItem.preferredImageVisibility` exists: macOS 27, which hides the
+/// images of menu lines by default. macOS 26 has neither.
+fn has_image_visibility(item: &NSMenuItem) -> bool {
+    unsafe { msg_send![item, respondsToSelector: sel!(setPreferredImageVisibility:)] }
+}
+
 /// macOS 27: force an image visible (`NSMenuItemImageVisibilityVisible`).
 fn force_image_visible(item: &NSMenuItem) {
-    let responds: bool = unsafe { msg_send![item, respondsToSelector: sel!(setPreferredImageVisibility:)] };
-    if responds {
+    if has_image_visibility(item) {
         let _: () = unsafe { msg_send![item, setPreferredImageVisibility: 1isize] };
     }
 }
@@ -225,13 +436,6 @@ fn new_item(mtm: MainThreadMarker, title: &str, image: &str, tag: Option<(isize,
         item.setTag(tag);
     }
     item.setImage(symbol(image).as_deref());
-    item
-}
-
-/// An informative line: greyed, not clickable.
-fn info_item(mtm: MainThreadMarker, title: &str, image: &str) -> Retained<NSMenuItem> {
-    let item = new_item(mtm, title, image, None);
-    item.setEnabled(false);
     item
 }
 
@@ -311,8 +515,7 @@ fn warning_image(volume: &NSImage, warning: &NSImage) -> Retained<NSImage> {
     image
 }
 
-pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn(TrayEvent) + Send>) -> tauri::Result<()> {
-    let version = version.to_owned();
+pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + Send>) -> tauri::Result<()> {
     tray.with_inner_tray_icon(move |inner| {
         let Some(mtm) = MainThreadMarker::new() else {
             warn!("tray menu: not on the main thread");
@@ -332,38 +535,50 @@ pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn
         menu.setAutoenablesItems(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(h)));
 
+        // macOS 27 hides the images of menu lines (see the module's doc):
+        // the lines drawn by Tinydial do the same.
+        let images_shown = !has_image_visibility(&NSMenuItem::new(mtm));
         let items = Items {
             error: alert_item(mtm, "", None),
             automation: alert_item(mtm, Text::AllowAutomation.get(), Some((TAG_AUTOMATION, h))),
             local_network: alert_item(mtm, Text::AllowLocalNetwork.get(), Some((TAG_LOCAL_NETWORK, h))),
-            track: info_item(mtm, "", "music.note"),
-            player: info_item(mtm, Text::Searching.get(), "hifispeaker"),
+            track: info_line(mtm, "music.note", images_shown),
+            player: info_line(mtm, "hifispeaker", images_shown),
             previous: new_item(mtm, Text::Previous.get(), "backward.fill", Some((TAG_PREVIOUS, h))),
             play_pause: new_item(mtm, Text::Play.get(), "play.fill", Some((TAG_PLAY_PAUSE, h))),
             next: new_item(mtm, Text::Next.get(), "forward.fill", Some((TAG_NEXT, h))),
+            volume: volume_line(mtm, h),
+            mute: new_item(mtm, Text::MenuMute.get(), "speaker.slash", Some((TAG_MUTE, h))),
+            shuffle: new_item(mtm, Text::Shuffle.get(), "shuffle", Some((TAG_SHUFFLE, h))),
+            repeat: new_item(mtm, Text::Repeat.get(), "repeat", Some((TAG_REPEAT, h))),
         };
-        items.track.setHidden(true);
-        for item in [&items.previous, &items.play_pause, &items.next] {
+        items.track.item.setHidden(true);
+        items.player.set(Text::Searching.get(), None, false, false);
+        for item in [&items.mute, &items.previous, &items.play_pause, &items.next, &items.shuffle, &items.repeat] {
             item.setEnabled(false);
         }
         let settings = new_item(mtm, Text::Settings.get(), "gearshape", Some((TAG_SETTINGS, h)));
         settings.setKeyEquivalent(ns_string!(","));
         let quit = new_item(mtm, Text::Quit.get(), "power", Some((TAG_QUIT, h)));
         quit.setKeyEquivalent(ns_string!("q"));
-        for item in [&items.error, &items.automation, &items.local_network, &items.track, &items.player] {
+        for item in [&items.error, &items.automation, &items.local_network, &items.track.item, &items.player.item] {
             menu.addItem(item);
         }
+        menu.addItem(&items.volume.item);
+        menu.addItem(&items.mute);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         for item in [&items.previous, &items.play_pause, &items.next] {
             menu.addItem(item);
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&items.shuffle);
+        menu.addItem(&items.repeat);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&settings);
         menu.addItem(&new_item(mtm, Text::OpenLog.get(), "doc.text", Some((TAG_LOG, h))));
-        menu.addItem(&new_item(mtm, &updates_text(&version), "arrow.down.circle", Some((TAG_UPDATES, h))));
+        menu.addItem(&new_item(mtm, Text::Updates.get(), "arrow.down.circle", Some((TAG_UPDATES, h))));
         menu.addItem(&quit);
 
-        let has_subtitle: bool = unsafe { msg_send![&*items.track, respondsToSelector: sel!(setSubtitle:)] };
         let volume_images: Vec<_> = VOLUME_IMAGES.iter().map(|(one, two)| template_image(one, two)).collect();
         inner.set_menu(Some(Box::new(container.clone())));
         let tray = Tray {
@@ -375,7 +590,6 @@ pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn
             volume_images,
             shown_icon: None,
             shown_spec: None,
-            has_subtitle,
             _handler: handler,
             _container: container,
         };
@@ -447,11 +661,26 @@ pub fn open_menu(seconds: f64, report: std::path::PathBuf) {
 }
 
 /// Dev tool (`--tray-remote`): writes to `report` the status item's frame,
-/// in points from the top left of the screen: `icon X Y W H`.
+/// in points from the top left of the screen: `icon X Y W H`. The image
+/// shown goes next to it (extension `.png`), for when a menu bar manager
+/// hides the icon from `screencapture`.
 pub fn locate_icon(report: std::path::PathBuf) {
     TRAY.with(|t| {
         let Some(tray) = t.borrow().as_ref().map(|t| (t.mtm, t.status_item.button(t.mtm))) else { return };
         let (mtm, Some(button)) = tray else { return };
+        let png = button
+            .image()
+            .and_then(|image| image.TIFFRepresentation())
+            .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
+            .and_then(|rep| unsafe {
+                rep.representationUsingType_properties(
+                    objc2_app_kit::NSBitmapImageFileType::PNG,
+                    &objc2_foundation::NSDictionary::new(),
+                )
+            });
+        if let Some(png) = png {
+            let _ = std::fs::write(report.with_extension("png"), png.to_vec());
+        }
         let screen_h = objc2_app_kit::NSScreen::mainScreen(mtm).map_or(0.0, |s| s.frame().size.height);
         if let Some(f) = button.window().map(|w| w.frame()) {
             let top = screen_h - f.origin.y - f.size.height;
@@ -460,13 +689,38 @@ pub fn locate_icon(report: std::path::PathBuf) {
     });
 }
 
+/// Dev tool (`--tray-remote drift LINE`): switches a check line on screen
+/// only, its menu content unchanged.
+pub fn drift(line: &str) {
+    TRAY.with(|t| {
+        let Some(tray) = t.borrow().as_ref().map(|t| (t.items.mute.clone(), t.items.shuffle.clone(), t.items.repeat.clone()))
+        else {
+            return;
+        };
+        let item = match line {
+            "mute" => tray.0,
+            "shuffle" => tray.1,
+            "repeat" => tray.2,
+            _ => return warn!("tray remote: unknown line {line:?}"),
+        };
+        let on = item.state() == NSControlStateValueOn;
+        item.setState(if on { NSControlStateValueOff } else { NSControlStateValueOn });
+    });
+}
+
 /// Shows the shortcuts next to their commands. On the main thread.
 pub fn set_shortcuts(shortcuts: Vec<(Action, Shortcut)>) {
     TRAY.with(|t| match t.borrow().as_ref() {
         Some(tray) => {
-            for (action, item) in
-                [(Action::PrevTrack, &tray.items.previous), (Action::PlayPause, &tray.items.play_pause), (Action::NextTrack, &tray.items.next)]
-            {
+            let items = &tray.items;
+            for (action, item) in [
+                (Action::Mute, &items.mute),
+                (Action::PrevTrack, &items.previous),
+                (Action::PlayPause, &items.play_pause),
+                (Action::NextTrack, &items.next),
+                (Action::Shuffle, &items.shuffle),
+                (Action::Repeat, &items.repeat),
+            ] {
                 let key = shortcuts.iter().find(|(a, _)| *a == action).and_then(|(_, s)| key_equivalent(s, layout_char));
                 match key {
                     Some(key) => {
@@ -497,6 +751,8 @@ impl Tray {
         if self.shown_spec.as_ref() != Some(&spec) {
             self.apply_menu(&spec);
             self.shown_spec = Some(spec);
+        } else {
+            self.fix_checks(&spec);
         }
         if self.shown_icon != Some(icon) {
             self.apply_icon(icon);
@@ -504,15 +760,27 @@ impl Tray {
         }
     }
 
+    /// Sets back a check line that no longer shows `spec`'s state
+    /// ([`super::drifted_checks`]), with a warning: the menu is applied only
+    /// when its content changes, so such a check would stay.
+    fn fix_checks(&self, spec: &MenuSpec) {
+        let items = &self.items;
+        let lines = [&items.mute, &items.shuffle, &items.repeat];
+        let shown = lines.map(|item| item.state() == NSControlStateValueOn);
+        for (line, wanted) in super::drifted_checks(spec, shown) {
+            warn!("tray menu: the {line} line was {}, set back", if wanted { "unchecked" } else { "checked" });
+            let item = match line {
+                "mute" => &items.mute,
+                "shuffle" => &items.shuffle,
+                _ => &items.repeat,
+            };
+            item.setState(if wanted { NSControlStateValueOn } else { NSControlStateValueOff });
+        }
+    }
+
     fn apply_menu(&self, spec: &MenuSpec) {
         let items = &self.items;
         let set_title = |item: &NSMenuItem, title: &str| item.setTitle(&NSString::from_str(title));
-        let set_subtitle = |item: &NSMenuItem, subtitle: Option<&str>| {
-            if self.has_subtitle {
-                let subtitle = subtitle.map(NSString::from_str);
-                let _: () = unsafe { msg_send![item, setSubtitle: subtitle.as_deref()] };
-            }
-        };
 
         items.error.setHidden(spec.error.is_none());
         if let Some(error) = &spec.error {
@@ -521,22 +789,30 @@ impl Tray {
         items.automation.setHidden(!spec.allow_automation);
         items.local_network.setHidden(!spec.allow_local_network);
 
-        items.track.setHidden(spec.track.is_none());
+        let state_column = spec.muted || spec.shuffle || spec.repeat;
+        items.track.item.setHidden(spec.track.is_none());
         if let Some(track) = &spec.track {
-            if self.has_subtitle {
-                set_title(&items.track, &track.title);
-                set_subtitle(&items.track, track.artist.as_deref());
-            } else {
-                // macOS 13: one line, « Titre – Artiste ».
-                let line = match &track.artist {
-                    Some(artist) => format!("{} – {artist}", track.title),
-                    None => track.title.clone(),
-                };
-                set_title(&items.track, &line);
-            }
+            items.track.set(&track.title, track.artist.as_deref(), false, state_column);
         }
-        set_title(&items.player, &spec.player);
-        set_subtitle(&items.player, spec.player_hint);
+        items.player.set(&spec.player, spec.player_hint, true, state_column);
+
+        let volume = &items.volume;
+        volume.slider.setEnabled(spec.volume_enabled);
+        for speaker in &volume.speakers {
+            speaker.setAlphaValue(if spec.volume_enabled { 1.0 } else { 0.35 });
+        }
+        // Not under the finger: a refresh does not move a slider being dragged.
+        if NSEvent::pressedMouseButtons() & 1 == 0 {
+            volume.slider.setDoubleValue(f64::from(spec.volume));
+            self._handler.ivars().volume_sent.set(None);
+        }
+        let check = |on: bool| if on { NSControlStateValueOn } else { NSControlStateValueOff };
+        items.mute.setEnabled(spec.mute_enabled);
+        items.mute.setState(check(spec.muted));
+        items.shuffle.setEnabled(spec.shuffle_enabled);
+        items.shuffle.setState(check(spec.shuffle));
+        items.repeat.setEnabled(spec.repeat_enabled);
+        items.repeat.setState(check(spec.repeat));
 
         items.previous.setEnabled(spec.previous_enabled);
         items.next.setEnabled(spec.next_enabled);

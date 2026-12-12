@@ -16,7 +16,7 @@ use crate::control::queue::Executor;
 use crate::control::target::{GroupSource, LocalSpotify, Players, SonosGroup, Target, TrackKey, TransportState};
 use crate::control::volume::VolumeWrite;
 use crate::messages::Text;
-use crate::sonos::{self, Group, PlayPause, Previous, SonosError, Source, Track};
+use crate::sonos::{self, Group, PlayMode, PlayPause, Previous, SonosError, Source, Track};
 
 /// The topology is re-read after the next action when older than this:
 /// groups change from the Sonos app.
@@ -52,6 +52,29 @@ pub enum Skip {
     Previous,
 }
 
+/// Shuffle or repeat: on/off switches (SPEC §4 *Couper le son, lecture
+/// aléatoire et répétition*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    Shuffle,
+    /// Repeat the playlist or album; no « repeat one ».
+    Repeat,
+}
+
+impl Switch {
+    /// Whether `mode` has this switch on.
+    pub fn of(self, mode: PlayMode) -> bool {
+        match self {
+            Switch::Shuffle => mode.shuffle,
+            Switch::Repeat => mode.repeats(),
+        }
+    }
+}
+
+/// The volume the app gets back when unmuted without a volume remembered
+/// (SPEC §4 *Couper le son*).
+pub const UNMUTE_DEFAULT_VOLUME: u8 = 30;
+
 /// Why the players are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotPurpose {
@@ -82,6 +105,12 @@ pub enum Command {
     Status(Target),
     PlayPause(Target),
     Skip(Target, Skip),
+    /// Mute or unmute. The local app has no mute: it goes to 0, and back to
+    /// the volume given here (remembered by the controller, or
+    /// [`UNMUTE_DEFAULT_VOLUME`]). Sonos mute the group.
+    Mute(Target, u8),
+    /// Shuffle or repeat, on if off and off if on.
+    Switch(Target, Switch),
     /// Current title, while waiting for it to change after Next or
     /// Previous. The number identifies the wait.
     Track(Target, u64),
@@ -147,13 +176,32 @@ pub struct Skipped {
     pub before: Option<String>,
 }
 
-/// What the tray shows of a target ([`Command::Status`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What Mute did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MuteChange {
+    /// Muted now.
+    pub muted: bool,
+    /// The volume now, if known: 0 for the muted app, the volume restored
+    /// when unmuted.
+    pub volume: Option<u8>,
+    /// The app's volume before it was muted, for the controller to remember.
+    pub previous: Option<u8>,
+}
+
+/// What the tray shows of a target ([`Command::Status`]). Each `None` is a
+/// read that failed or was not made (the rest still counts).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
     pub transport: crate::tray::Transport,
     pub track: Option<Track>,
-    /// `None` when the read failed (the rest still counts).
     pub volume: Option<u8>,
+    /// Sonos: the group's mute. Not read for the app, muted at volume 0.
+    pub muted: Option<bool>,
+    pub shuffle: Option<bool>,
+    pub repeat: Option<bool>,
+    /// Shuffle and repeat cannot be switched from here: a Spotify Connect
+    /// group that the local app does not drive (SPEC §4).
+    pub switches_locked: bool,
 }
 
 /// The players, as read for the choice of the target.
@@ -200,6 +248,9 @@ pub enum Outcome {
     Status(Target, Result<Status, Failure>),
     PlayPaused(Target, Result<Toggled, Failure>),
     Skipped(Target, Skip, Result<Skipped, Failure>),
+    Muted(Target, Result<MuteChange, Failure>),
+    /// The switch's new value.
+    Switched(Target, Switch, Result<bool, Failure>),
     /// The current title and artist (`uri` left out for the local app).
     Track(Target, u64, Result<Option<Track>, Failure>),
     /// [`Command::SetSonos`] applied.
@@ -226,6 +277,9 @@ pub trait SpotifyBackend: Send + 'static {
     fn play_pause(&mut self) -> Result<(), Failure>;
     fn next(&mut self) -> Result<(), Failure>;
     fn previous(&mut self) -> Result<(), Failure>;
+    /// `shuffling` or `repeating`.
+    fn switch(&mut self, switch: Switch) -> Result<bool, Failure>;
+    fn set_switch(&mut self, switch: Switch, on: bool) -> Result<(), Failure>;
 }
 
 /// Position and track of the local app.
@@ -264,6 +318,12 @@ pub trait SonosBackend: Send + 'static {
     fn play_pause(&mut self, group: &Group) -> Result<PlayPause, SonosError>;
     fn next(&mut self, group: &Group) -> Result<(), SonosError>;
     fn previous(&mut self, group: &Group) -> Result<Previous, SonosError>;
+    fn group_mute(&mut self, group: &Group) -> Result<bool, SonosError>;
+    fn set_group_mute(&mut self, group: &Group, mute: bool) -> Result<(), SonosError>;
+    fn play_mode(&mut self, group: &Group) -> Result<PlayMode, SonosError>;
+    /// Switches one half of the play mode; returns the new mode. Refused on
+    /// the TV or line-in input, and by sources that cannot (UPnP 712).
+    fn switch_play_mode(&mut self, group: &Group, switch: Switch) -> Result<PlayMode, SonosError>;
 }
 
 /// Runs the commands on the worker thread. See the module docs.
@@ -329,6 +389,14 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
             Command::Skip(target, skip) => {
                 let result = self.skip(&target, skip);
                 Outcome::Skipped(target, skip, result)
+            }
+            Command::Mute(target, restore) => {
+                let result = self.mute(&target, restore);
+                Outcome::Muted(target, result)
+            }
+            Command::Switch(target, switch) => {
+                let result = self.switch(&target, switch);
+                Outcome::Switched(target, switch, result)
             }
             Command::Track(target, id) => {
                 let result = self.track(&target);
@@ -536,7 +604,7 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
         for (index, group) in groups {
             let name = &players.sonos[index].name;
             let track = match sonos.track(&group) {
-                Ok(track) => track.map(|t| TrackKey { uri: t.uri, title: Some(t.title), artist: t.artist }),
+                Ok(track) => track.map(track_key),
                 Err(e) => {
                     debug!("players: cannot read the track of {name}: {e}");
                     None
@@ -554,23 +622,60 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
         if tracks.is_empty() {
             return;
         }
+        let app = self.app_track(&tracks);
+        parts.push(format!("Spotify track {app}"));
+        if let LocalSpotify::Running { track, .. } = &mut players.local_spotify {
+            *track = Some(app);
+        }
+    }
+
+    /// The app's track, read as far as comparing it with `groups` needs
+    /// ([`TrackKey::same_as`]): its URI when a group has one, then its title
+    /// and artist when a URI is missing on either side.
+    fn app_track(&mut self, groups: &[TrackKey]) -> TrackKey {
         let mut app = TrackKey::default();
-        if tracks.iter().any(|t| t.uri.is_some()) {
+        if groups.iter().any(|t| t.uri.is_some()) {
             app.uri = self.spotify.track_id().unwrap_or_else(|f| {
                 debug!("players: app track id unknown: {}", f.detail);
                 None
             });
         }
-        if app.uri.is_none() || tracks.iter().any(|t| t.uri.is_none()) {
+        if app.uri.is_none() || groups.iter().any(|t| t.uri.is_none()) {
             match self.spotify.now_playing() {
                 Ok(now) => (app.title, app.artist) = (now.title, now.artist),
                 Err(f) => debug!("players: app track unknown: {}", f.detail),
             }
         }
-        parts.push(format!("Spotify track {app}"));
-        if let LocalSpotify::Running { track, .. } = &mut players.local_spotify {
-            *track = Some(app);
+        app
+    }
+
+    /// Does the local app drive this Spotify Connect group, on `track`? The
+    /// same test as the same-device exception (SPEC §1): the app shows the
+    /// group's track. The app then knows the group's shuffle and repeat,
+    /// which the group itself always reports as `NORMAL` (SPEC §4).
+    fn app_drives(&mut self, track: Option<Track>) -> bool {
+        let Some(group) = track.map(track_key) else {
+            debug!("Connect: group track unknown, shuffle and repeat locked");
+            return false;
+        };
+        if !self.spotify.is_running() {
+            debug!("Connect: Spotify not running, shuffle and repeat locked");
+            return false;
         }
+        let app = self.app_track(std::slice::from_ref(&group));
+        let drives = app.same_as(&group);
+        debug!(
+            "Connect: group track {group}, app track {app}: {}",
+            if drives { "the app drives the group" } else { "driven elsewhere, shuffle and repeat locked" }
+        );
+        drives
+    }
+
+    /// Shuffle or repeat of the local app, read then written the other way.
+    fn switch_app(&mut self, switch: Switch) -> Result<bool, Failure> {
+        let on = !self.spotify.switch(switch)?;
+        self.spotify.set_switch(switch, on)?;
+        Ok(on)
     }
 
     /// The group whose coordinator is `coordinator`, re-reading the topology
@@ -620,30 +725,53 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
     }
 
     /// The target's state for the tray: a Sonos group's transport state,
-    /// source (no commands on the TV or line-in input), title and group
-    /// volume (~50 ms); the local app's player state, title and volume
-    /// (~50 ms). Only a failure to read the state fails the whole read.
+    /// source (no commands on the TV or line-in input), title, group
+    /// volume, mute and play mode (~70 ms), the play mode read from the app
+    /// on Spotify Connect ([`Self::app_drives`]); the local app's player
+    /// state, title, volume, shuffle and repeat (~100 ms). Only a failure
+    /// to read the state fails the whole read.
     fn status(&mut self, target: &Target) -> Result<Status, Failure> {
         use crate::tray::Transport;
         match target {
-            Target::Sonos(id) => self.on_group(id, |s, g| {
-                let state = transport_state(&s.transport_state(g)?);
-                let input = matches!(s.source(g), Ok(Source::Tv | Source::LineIn));
-                let transport = match state {
-                    _ if input => Transport::NoControls,
-                    state if state.is_playing() => Transport::Playing,
-                    _ => Transport::Paused,
-                };
-                let track = if input { None } else { s.track(g).unwrap_or(None) };
-                let volume = s.group_volume(g).ok();
-                Ok(Status { transport, track, volume })
-            }),
+            Target::Sonos(id) => {
+                let (mut status, connect) = self.on_group(id, |s, g| {
+                    let state = transport_state(&s.transport_state(g)?);
+                    let source = s.source(g);
+                    let input = matches!(source, Ok(Source::Tv | Source::LineIn));
+                    let connect = source.as_ref().is_ok_and(Source::is_spotify_connect);
+                    let transport = match state {
+                        _ if input => Transport::NoControls,
+                        state if state.is_playing() => Transport::Playing,
+                        _ => Transport::Paused,
+                    };
+                    let track = if input { None } else { s.track(g).unwrap_or(None) };
+                    let volume = s.group_volume(g).ok();
+                    let muted = s.group_mute(g).ok();
+                    // Spotify Connect: the group's play mode is always NORMAL.
+                    let mode = if input || connect { None } else { s.play_mode(g).ok() };
+                    let shuffle = mode.map(|m| Switch::Shuffle.of(m));
+                    let repeat = mode.map(|m| Switch::Repeat.of(m));
+                    let status = Status { transport, track, volume, muted, shuffle, repeat, switches_locked: false };
+                    Ok((status, connect))
+                })?;
+                if connect {
+                    if self.app_drives(status.track.clone()) {
+                        status.shuffle = self.spotify.switch(Switch::Shuffle).ok();
+                        status.repeat = self.spotify.switch(Switch::Repeat).ok();
+                    } else {
+                        status.switches_locked = true;
+                    }
+                }
+                Ok(status)
+            }
             Target::LocalSpotify => {
                 let playing = self.spotify.playing()?;
                 let track = self.spotify.now_playing().ok().and_then(|now| now.track());
                 let volume = self.spotify.volume().ok();
+                let shuffle = self.spotify.switch(Switch::Shuffle).ok();
+                let repeat = self.spotify.switch(Switch::Repeat).ok();
                 let transport = if playing { Transport::Playing } else { Transport::Paused };
-                Ok(Status { transport, track, volume })
+                Ok(Status { transport, track, volume, muted: None, shuffle, repeat, switches_locked: false })
             }
             Target::SpotifyApi(_) => Err(api_unavailable()),
         }
@@ -653,6 +781,10 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
         match (target, write) {
             (Target::Sonos(id), VolumeWrite::Relative { snapshot, delta }) => self.on_group(id, |s, g| {
                 if snapshot {
+                    // Volume ± unmutes, from the volume kept (SPEC §4).
+                    if s.group_mute(g)? {
+                        s.set_group_mute(g, false)?;
+                    }
                     s.snapshot_group_volume(g)?;
                 }
                 s.set_relative_group_volume(g, delta).map(Some)
@@ -729,6 +861,56 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
         }
     }
 
+    /// Sonos: the group's mute, switched (its volume is kept). The app:
+    /// volume 0, or back to `restore` from 0.
+    fn mute(&mut self, target: &Target, restore: u8) -> Result<MuteChange, Failure> {
+        match target {
+            Target::Sonos(id) => self.on_group(id, |s, g| {
+                let muted = !s.group_mute(g)?;
+                s.set_group_mute(g, muted)?;
+                let volume = if muted { None } else { s.group_volume(g).ok() };
+                Ok(MuteChange { muted, volume, previous: None })
+            }),
+            Target::LocalSpotify => match self.spotify.volume()? {
+                0 => {
+                    let restore = restore.clamp(1, 100);
+                    self.spotify.set_volume(restore)?;
+                    Ok(MuteChange { muted: false, volume: Some(restore), previous: None })
+                }
+                previous => {
+                    self.spotify.set_volume(0)?;
+                    Ok(MuteChange { muted: true, volume: Some(0), previous: Some(previous) })
+                }
+            },
+            Target::SpotifyApi(_) => Err(api_unavailable()),
+        }
+    }
+
+    /// Shuffle or repeat, read then written the other way. A Sonos group on
+    /// Spotify Connect takes `SetPlayMode` but always reads `NORMAL` (SPEC
+    /// §4): the switch goes through the local app when it drives the group,
+    /// and is refused otherwise.
+    fn switch(&mut self, target: &Target, switch: Switch) -> Result<bool, Failure> {
+        match target {
+            Target::Sonos(id) => {
+                let connect = self.on_group(id, |s, g| {
+                    let source = s.source(g)?;
+                    Ok(source.is_spotify_connect().then(|| (source, s.track(g).unwrap_or(None))))
+                })?;
+                let Some((source, track)) = connect else {
+                    return self.on_group(id, |s, g| s.switch_play_mode(g, switch)).map(|mode| switch.of(mode));
+                };
+                if self.app_drives(track) {
+                    self.switch_app(switch)
+                } else {
+                    Err(Failure::from_sonos(&SonosError::UnsupportedSource(source)))
+                }
+            }
+            Target::LocalSpotify => self.switch_app(switch),
+            Target::SpotifyApi(_) => Err(api_unavailable()),
+        }
+    }
+
     fn track(&mut self, target: &Target) -> Result<Option<Track>, Failure> {
         match target {
             Target::Sonos(id) => self.on_group(id, |s, g| s.track(g)),
@@ -760,6 +942,11 @@ impl<S: SpotifyBackend, N: SonosBackend> Executor for PlayerExecutor<S, N> {
         self.post(outcome, started);
         self.report_stale();
     }
+}
+
+/// A group's track, as the same-device exception compares it.
+fn track_key(track: Track) -> TrackKey {
+    TrackKey { uri: track.uri, title: Some(track.title), artist: track.artist }
 }
 
 /// The source as rules 5 and 7 see it.
@@ -811,6 +998,8 @@ mod tests {
         volume: u8,
         now: NowPlaying,
         track_id: Option<String>,
+        shuffle: bool,
+        repeat: bool,
         /// Failure returned by the next command (not by reads).
         fail_next: Option<Failure>,
         calls: Calls,
@@ -871,6 +1060,21 @@ mod tests {
         fn previous(&mut self) -> Result<(), Failure> {
             self.command("previous")
         }
+        fn switch(&mut self, switch: Switch) -> Result<bool, Failure> {
+            self.check(&format!("{switch:?}"))?;
+            Ok(match switch {
+                Switch::Shuffle => self.shuffle,
+                Switch::Repeat => self.repeat,
+            })
+        }
+        fn set_switch(&mut self, switch: Switch, on: bool) -> Result<(), Failure> {
+            self.command(&format!("set {switch:?} {on}"))?;
+            match switch {
+                Switch::Shuffle => self.shuffle = on,
+                Switch::Repeat => self.repeat = on,
+            }
+            Ok(())
+        }
     }
 
     struct FakeGroup {
@@ -880,6 +1084,8 @@ mod tests {
         volume: u8,
         track: Option<Track>,
         position: Option<Duration>,
+        muted: bool,
+        mode: PlayMode,
     }
 
     #[derive(Default)]
@@ -978,6 +1184,27 @@ mod tests {
             let position = self.get(group, "previous")?.position;
             Ok(sonos::previous_action(position))
         }
+        fn group_mute(&mut self, group: &Group) -> Result<bool, SonosError> {
+            Ok(self.get(group, "group_mute")?.muted)
+        }
+        fn set_group_mute(&mut self, group: &Group, mute: bool) -> Result<(), SonosError> {
+            self.get(group, &format!("set_group_mute {mute}"))?.muted = mute;
+            Ok(())
+        }
+        fn play_mode(&mut self, group: &Group) -> Result<PlayMode, SonosError> {
+            Ok(self.get(group, "play_mode")?.mode)
+        }
+        fn switch_play_mode(&mut self, group: &Group, switch: Switch) -> Result<PlayMode, SonosError> {
+            let g = self.get(group, &format!("switch_play_mode {switch:?}"))?;
+            if !g.source.supports_transport() {
+                return Err(SonosError::UnsupportedSource(g.source.clone()));
+            }
+            g.mode = match switch {
+                Switch::Shuffle => g.mode.with_shuffle_switched(),
+                Switch::Repeat => g.mode.with_repeat_switched(),
+            };
+            Ok(g.mode)
+        }
     }
 
     fn speaker(uuid: &str, room: &str) -> Speaker {
@@ -995,6 +1222,8 @@ mod tests {
             volume: 40,
             track: Some(Track { title: "Clair de lune".into(), artist: Some("Debussy".into()), uri: None }),
             position: Some(Duration::from_secs(10)),
+            muted: false,
+            mode: PlayMode { shuffle: false, repeat: sonos::Repeat::Off },
         }
     }
 
@@ -1419,11 +1648,34 @@ mod tests {
         assert_eq!(h.run(Command::WriteVolume(arc(), write)), [Outcome::VolumeWritten(arc(), Ok(Some(50)))]);
         assert_eq!(
             h.calls(),
-            ["sonos snapshot_group_volume RINCON_ARC", "sonos set_relative_group_volume +10 RINCON_ARC"]
+            [
+                "sonos group_mute RINCON_ARC",
+                "sonos snapshot_group_volume RINCON_ARC",
+                "sonos set_relative_group_volume +10 RINCON_ARC"
+            ]
         );
         let write = VolumeWrite::Relative { snapshot: false, delta: -5 };
         assert_eq!(h.run(Command::WriteVolume(arc(), write)), [Outcome::VolumeWritten(arc(), Ok(Some(45)))]);
         assert_eq!(h.calls(), ["sonos set_relative_group_volume -5 RINCON_ARC"]);
+    }
+
+    #[test]
+    fn sonos_volume_unmutes_the_group_first() {
+        let mut sonos = arc_playing();
+        sonos.groups[0].muted = true;
+        let mut h = Harness::new(FakeSpotify::default(), Some(sonos));
+        let write = VolumeWrite::Relative { snapshot: true, delta: 5 };
+        assert_eq!(h.run(Command::WriteVolume(arc(), write)), [Outcome::VolumeWritten(arc(), Ok(Some(45)))]);
+        assert_eq!(
+            h.calls(),
+            [
+                "sonos group_mute RINCON_ARC",
+                "sonos set_group_mute false RINCON_ARC",
+                "sonos snapshot_group_volume RINCON_ARC",
+                "sonos set_relative_group_volume +5 RINCON_ARC"
+            ]
+        );
+        assert!(!h.sonos().groups[0].muted);
     }
 
     #[test]
@@ -1543,6 +1795,171 @@ mod tests {
         let outcomes = h.run(Command::Skip(Target::LocalSpotify, Skip::Next));
         let [Outcome::Skipped(_, _, Err(f))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
         assert_eq!(f.message, "Spotify ne répond pas");
+    }
+
+    // ---- Mute, shuffle, repeat ----
+
+    #[test]
+    fn sonos_mute_switches_the_group_mute() {
+        let mut h = Harness::new(FakeSpotify::default(), Some(arc_playing()));
+        let muted = MuteChange { muted: true, volume: None, previous: None };
+        assert_eq!(h.run(Command::Mute(arc(), 30)), [Outcome::Muted(arc(), Ok(muted))]);
+        assert_eq!(h.calls(), ["sonos group_mute RINCON_ARC", "sonos set_group_mute true RINCON_ARC"]);
+        assert_eq!(h.sonos().groups[0].volume, 40, "the volume is kept");
+
+        let unmuted = MuteChange { muted: false, volume: Some(40), previous: None };
+        assert_eq!(h.run(Command::Mute(arc(), 30)), [Outcome::Muted(arc(), Ok(unmuted))]);
+        assert_eq!(
+            h.calls(),
+            ["sonos group_mute RINCON_ARC", "sonos set_group_mute false RINCON_ARC", "sonos group_volume RINCON_ARC"]
+        );
+    }
+
+    #[test]
+    fn app_mute_goes_to_0_and_back_to_the_volume_given() {
+        let spotify = FakeSpotify { running: true, volume: 45, ..FakeSpotify::default() };
+        let mut h = Harness::new(spotify, None);
+        let t = Target::LocalSpotify;
+        let muted = MuteChange { muted: true, volume: Some(0), previous: Some(45) };
+        assert_eq!(h.run(Command::Mute(t.clone(), 30)), [Outcome::Muted(t.clone(), Ok(muted))]);
+        assert_eq!(h.calls(), ["spotify volume", "spotify set_volume 0"]);
+
+        let unmuted = MuteChange { muted: false, volume: Some(45), previous: None };
+        assert_eq!(h.run(Command::Mute(t.clone(), 45)), [Outcome::Muted(t.clone(), Ok(unmuted))]);
+        assert_eq!(h.calls(), ["spotify volume", "spotify set_volume 45"]);
+
+        // Closed: nothing is sent.
+        let mut h = Harness::new(FakeSpotify::default(), None);
+        let outcomes = h.run(Command::Mute(t, 30));
+        let [Outcome::Muted(_, Err(f))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(f.kind, FailureKind::SpotifyNotRunning);
+        assert_eq!(h.calls(), ["spotify volume"]);
+    }
+
+    #[test]
+    fn switches_flip_their_own_setting() {
+        let spotify = FakeSpotify { running: true, shuffle: true, ..FakeSpotify::default() };
+        let mut h = Harness::new(spotify, None);
+        let t = Target::LocalSpotify;
+        assert_eq!(
+            h.run(Command::Switch(t.clone(), Switch::Shuffle)),
+            [Outcome::Switched(t.clone(), Switch::Shuffle, Ok(false))]
+        );
+        assert_eq!(h.calls(), ["spotify Shuffle", "spotify set Shuffle false"]);
+        assert_eq!(
+            h.run(Command::Switch(t.clone(), Switch::Repeat)),
+            [Outcome::Switched(t, Switch::Repeat, Ok(true))]
+        );
+        assert!(!h.executor.spotify.shuffle && h.executor.spotify.repeat);
+
+        let mut h = Harness::new(FakeSpotify::default(), Some(arc_playing()));
+        h.sonos().groups[0].mode = PlayMode { shuffle: true, repeat: sonos::Repeat::One };
+        assert_eq!(
+            h.run(Command::Switch(arc(), Switch::Repeat)),
+            [Outcome::Switched(arc(), Switch::Repeat, Ok(false))],
+            "repeat one counts as on: the switch turns it off"
+        );
+        assert_eq!(h.sonos().groups[0].mode, PlayMode { shuffle: true, repeat: sonos::Repeat::Off });
+    }
+
+    #[test]
+    fn switches_on_the_tv_input_are_refused() {
+        let mut sonos = FakeSonos::default();
+        sonos.groups.push(group(ARC, &["Arc Ultra"], Ts::Playing, Source::Tv));
+        let mut h = Harness::new(FakeSpotify::default(), Some(sonos));
+        let outcomes = h.run(Command::Switch(arc(), Switch::Shuffle));
+        let [Outcome::Switched(_, Switch::Shuffle, Err(f))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(f.message, "Action non disponible sur cette source");
+    }
+
+    #[test]
+    fn switches_on_spotify_connect_go_through_the_app_that_drives_the_group() {
+        let mut h = paused_connect(Some(URI));
+        h.executor.spotify.repeat = true;
+        assert_eq!(
+            h.run(Command::Switch(arc(), Switch::Shuffle)),
+            [Outcome::Switched(arc(), Switch::Shuffle, Ok(true))]
+        );
+        assert_eq!(
+            h.calls(),
+            [
+                "sonos source RINCON_ARC",
+                "sonos track RINCON_ARC",
+                "spotify track_id",
+                "spotify Shuffle",
+                "spotify set Shuffle true",
+            ]
+        );
+        assert_eq!(
+            h.run(Command::Switch(arc(), Switch::Repeat)),
+            [Outcome::Switched(arc(), Switch::Repeat, Ok(false))],
+            "the app's setting, not the group's NORMAL"
+        );
+        assert!(h.executor.spotify.shuffle && !h.executor.spotify.repeat);
+        assert_eq!(h.sonos().groups[0].mode, PlayMode { shuffle: false, repeat: sonos::Repeat::Off });
+    }
+
+    #[test]
+    fn switches_on_spotify_connect_driven_elsewhere_are_refused() {
+        let mut h = paused_connect(Some("spotify:track:0000000000000000000000"));
+        let outcomes = h.run(Command::Switch(arc(), Switch::Shuffle));
+        let [Outcome::Switched(_, Switch::Shuffle, Err(f))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(f.message, "Action non disponible sur cette source");
+        assert_eq!(h.calls(), ["sonos source RINCON_ARC", "sonos track RINCON_ARC", "spotify track_id"]);
+        assert!(!h.executor.spotify.shuffle);
+
+        // Spotify closed: refused without a word to it.
+        h.executor.spotify.running = false;
+        let outcomes = h.run(Command::Switch(arc(), Switch::Repeat));
+        let [Outcome::Switched(_, Switch::Repeat, Err(f))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(f.message, "Action non disponible sur cette source");
+        assert_eq!(h.calls(), ["sonos source RINCON_ARC", "sonos track RINCON_ARC"]);
+    }
+
+    #[test]
+    fn status_on_spotify_connect_reads_the_switches_from_the_app_or_locks_them() {
+        let mut h = paused_connect(Some(URI));
+        h.executor.spotify.shuffle = true;
+        let outcomes = h.run(Command::Status(arc()));
+        let [Outcome::Status(_, Ok(status))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!((status.shuffle, status.repeat, status.switches_locked), (Some(true), Some(false), false));
+        assert!(!h.calls().iter().any(|c| c.starts_with("sonos play_mode")), "always NORMAL on Connect: not read");
+
+        h.executor.spotify.track_id = Some("spotify:track:0000000000000000000000".into());
+        let outcomes = h.run(Command::Status(arc()));
+        let [Outcome::Status(_, Ok(status))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!((status.shuffle, status.repeat, status.switches_locked), (None, None, true));
+        assert_eq!(status.track.as_ref().map(|t| t.title.as_str()), Some("Everflow"), "the rest is the group's");
+        assert!(!h.calls().iter().any(|c| c == "spotify Shuffle"));
+    }
+
+    #[test]
+    fn status_reads_mute_shuffle_and_repeat() {
+        let mut sonos = arc_playing();
+        sonos.groups[0].muted = true;
+        sonos.groups[0].mode = PlayMode { shuffle: true, repeat: sonos::Repeat::All };
+        let mut h = Harness::new(FakeSpotify::default(), Some(sonos));
+        let outcomes = h.run(Command::Status(arc()));
+        let [Outcome::Status(_, Ok(status))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!((status.muted, status.shuffle, status.repeat), (Some(true), Some(true), Some(true)));
+        assert_eq!(status.volume, Some(40));
+
+        // The TV input has no play mode: not read.
+        h.sonos().groups[0].source = Source::Tv;
+        let outcomes = h.run(Command::Status(arc()));
+        let [Outcome::Status(_, Ok(status))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!((status.muted, status.shuffle, status.repeat), (Some(true), None, None));
+        assert!(!h.calls().iter().any(|c| c.starts_with("sonos play_mode")));
+
+        let spotify = FakeSpotify { running: true, volume: 0, repeat: true, ..FakeSpotify::default() };
+        let mut h = Harness::new(spotify, None);
+        let outcomes = h.run(Command::Status(Target::LocalSpotify));
+        let [Outcome::Status(_, Ok(status))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+        assert_eq!(
+            (status.volume, status.muted, status.shuffle, status.repeat),
+            (Some(0), None, Some(false), Some(true)),
+            "the app's mute is its volume 0, for the controller"
+        );
     }
 
     #[test]

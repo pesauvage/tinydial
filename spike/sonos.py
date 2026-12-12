@@ -7,6 +7,11 @@ Usage :
   python3 spike/sonos.py vol    [IP] +5|-5   volume relatif (mesure la latence)
   python3 spike/sonos.py gvol   [IP] +5|-5   volume relatif du groupe (coordinateur)
   python3 spike/sonos.py play|pause|next|prev [IP]
+  python3 spike/sonos.py extras [IP]          mute (groupe, enceinte), mode de lecture,
+                                              actions permises, source (G1)
+  python3 spike/sonos.py gmute  [IP] 0|1      SetGroupMute (coordinateur)
+  python3 spike/sonos.py playmode [IP] MODE   SetPlayMode : NORMAL, REPEAT_ALL, REPEAT_ONE,
+                                              SHUFFLE_NOREPEAT, SHUFFLE, SHUFFLE_REPEAT_ONE
 
 Sans IP, la première enceinte découverte est utilisée.
 """
@@ -176,6 +181,41 @@ def transport(ip, action):
     print(f"  {name} : {st} en {ms:.0f} ms{err}")
 
 
+def err(r):
+    return f" · erreur UPnP {r['errorCode']}" if "errorCode" in r else ""
+
+
+def extras(ip):
+    m, _, _ = soap(ip, "AVTransport", "GetMediaInfo")
+    print(f"  Source       : {source_of(m.get('CurrentURI', ''))}")
+    t, _, _ = soap(ip, "AVTransport", "GetTransportInfo")
+    print(f"  Transport    : {t.get('CurrentTransportState')}")
+    g, st, ms = soap(ip, "GroupRenderingControl", "GetGroupMute")
+    print(f"  GetGroupMute : {g.get('CurrentMute')} ({st}, {ms:.0f} ms){err(g)}")
+    v, st, ms = soap(ip, "RenderingControl", "GetMute", {"Channel": "Master"})
+    print(f"  GetMute      : {v.get('CurrentMute')} (cette enceinte, {st}, {ms:.0f} ms){err(v)}")
+    s, st, ms = soap(ip, "AVTransport", "GetTransportSettings")
+    print(f"  PlayMode     : {s.get('PlayMode')} ({st}, {ms:.0f} ms){err(s)}")
+    a, st, ms = soap(ip, "AVTransport", "GetCurrentTransportActions")
+    print(f"  Actions      : {a.get('Actions')} ({st}, {ms:.0f} ms){err(a)}")
+
+
+def group_mute(ip, mute):
+    before, _, _ = soap(ip, "GroupRenderingControl", "GetGroupMute")
+    r, st, ms = soap(ip, "GroupRenderingControl", "SetGroupMute", {"DesiredMute": mute})
+    after, _, _ = soap(ip, "GroupRenderingControl", "GetGroupMute")
+    print(f"  SetGroupMute {mute} : {st} en {ms:.0f} ms · {before.get('CurrentMute')} → "
+          f"relu {after.get('CurrentMute')}{err(r)}")
+
+
+def play_mode(ip, mode):
+    before, _, _ = soap(ip, "AVTransport", "GetTransportSettings")
+    r, st, ms = soap(ip, "AVTransport", "SetPlayMode", {"NewPlayMode": mode})
+    after, _, _ = soap(ip, "AVTransport", "GetTransportSettings")
+    print(f"  SetPlayMode {mode} : {st} en {ms:.0f} ms · {before.get('PlayMode')} → "
+          f"relu {after.get('PlayMode')}{err(r)}")
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -205,6 +245,12 @@ def main():
         group_volume(ip, int(rest[0]))
     elif cmd in ("play", "pause", "next", "prev"):
         transport(ip, cmd)
+    elif cmd == "extras":
+        extras(ip)
+    elif cmd == "gmute":
+        group_mute(ip, rest[0])
+    elif cmd == "playmode":
+        play_mode(ip, rest[0])
     else:
         sys.exit(__doc__)
 

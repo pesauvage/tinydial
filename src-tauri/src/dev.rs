@@ -17,7 +17,9 @@
 //! - `tinydial --settings-remote FILE` (macOS): reads commands from FILE, like
 //!   `--osd-remote`, to show the Settings window in each tab, theme and
 //!   layout for screen captures; see [`settings_remote`];
-//! - `tinydial --dev-actions "vol+ vol+ vol- playpause playpause next prev"`:
+//! - `tinydial --dev-actions "vol+ vol+ vol- playpause playpause next prev"`
+//!   (also `mute`, `shuffle`, `repeat`, and `slider:N` for the menu's
+//!   volume slider):
 //!   once the players are known (startup discovery done), sends these
 //!   actions to the controller as if their shortcuts were pressed, to check
 //!   the whole pipeline on the real players without the keyboard. The
@@ -119,20 +121,29 @@ pub fn start_if_requested(app: &AppHandle, player: Option<&Player>) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Press(Action),
+    /// The menu's volume slider at this value.
+    Slider(u8),
     Wait(Duration),
 }
 
 /// Parses `--dev-actions`: words separated by spaces, among `vol+`, `vol-`,
-/// `playpause`, `next`, `prev`, optionally followed by `*N` to press N times
-/// at the keyboard repeat rate (a held key), and `wait:MS`. Each action is
-/// followed by a pause long enough to see its effect (the new title after
-/// Next or Previous).
+/// `playpause`, `next`, `prev`, `mute`, `shuffle`, `repeat`, optionally
+/// followed by `*N` to press N times at the keyboard repeat rate (a held
+/// key), `slider:N` (the menu's volume slider at N %) and `wait:MS`. Each
+/// action is followed by a pause long enough to see its effect (the new
+/// title after Next or Previous).
 fn parse_actions(text: &str) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
     for word in text.split_whitespace() {
         if let Some(ms) = word.strip_prefix("wait:") {
             let ms = ms.parse().map_err(|_| format!("bad delay in \"{word}\""))?;
             steps.push(Step::Wait(Duration::from_millis(ms)));
+            continue;
+        }
+        if let Some(value) = word.strip_prefix("slider:") {
+            let value: u8 = value.parse().ok().filter(|v| *v <= 100).ok_or_else(|| format!("bad volume in \"{word}\""))?;
+            steps.push(Step::Slider(value));
+            steps.push(Step::Wait(HOLD_INTERVAL));
             continue;
         }
         let (name, count) = match word.split_once('*') {
@@ -148,6 +159,9 @@ fn parse_actions(text: &str) -> Result<Vec<Step>, String> {
             "playpause" => Action::PlayPause,
             "next" => Action::NextTrack,
             "prev" => Action::PrevTrack,
+            "mute" => Action::Mute,
+            "shuffle" => Action::Shuffle,
+            "repeat" => Action::Repeat,
             _ => return Err(format!("unknown action \"{name}\"")),
         };
         for n in 1..=count {
@@ -164,7 +178,7 @@ fn parse_actions(text: &str) -> Result<Vec<Step>, String> {
 fn pause_after(action: Action) -> Duration {
     Duration::from_millis(match action {
         Action::VolumeUp | Action::VolumeDown => 400,
-        Action::PlayPause => 1500,
+        Action::PlayPause | Action::Mute | Action::Shuffle | Action::Repeat => 1500,
         Action::NextTrack | Action::PrevTrack => 2500,
     })
 }
@@ -179,6 +193,10 @@ fn play(player: &Player, steps: &[Step]) {
             Step::Press(action) => {
                 info!("dev actions: {action}");
                 player.send(action);
+            }
+            Step::Slider(value) => {
+                info!("dev actions: slider {value}");
+                player.set_volume(value);
             }
             Step::Wait(delay) => thread::sleep(delay),
         }
@@ -261,9 +279,9 @@ fn preview(app: &AppHandle, values: &[u16]) {
 
 /// Drives the bubble from a file, for screen captures. Commands, one per line:
 /// - `volume N [PLAYER…]`, `pause`, `play`, `start`, `next`, `previous`,
-///   `track TITLE | ARTIST`, `title TITLE`, `error TEXT`, `preview WIDTH
-///   SPEED`; `error KEY` shows a text of the table (`error NoPlayer`) in the
-///   app's language;
+///   `muted`, `shuffle on|off`, `repeat on|off` (G1), `track TITLE |
+///   ARTIST`, `title TITLE`, `error TEXT`, `preview WIDTH SPEED`; `error KEY`
+///   shows a text of the table (`error NoPlayer`) in the app's language;
 /// - `hold on|off`: show the last bubble again every 0.8 s, so it stays;
 /// - `width N`, `speed N`, `player on|off`: the bubble's settings, for this
 ///   run only (the config is not touched); `style config` goes back to it;
@@ -299,6 +317,17 @@ fn remote(app: &AppHandle, path: &std::path::Path) {
                 "start" => Some(OsdContent::Message { icon: OsdIcon::Previous, text: Text::StartOfTrack.get().into() }),
                 "next" => Some(OsdContent::Message { icon: OsdIcon::Next, text: Text::Next.get().into() }),
                 "previous" => Some(OsdContent::Message { icon: OsdIcon::Previous, text: Text::Previous.get().into() }),
+                "muted" => Some(OsdContent::Message { icon: OsdIcon::Muted, text: Text::Muted.get().into() }),
+                "shuffle" | "repeat" => {
+                    let text = match (word, rest == "on") {
+                        ("shuffle", true) => Text::ShuffleOn,
+                        ("shuffle", false) => Text::ShuffleOff,
+                        (_, true) => Text::RepeatOn,
+                        (_, false) => Text::RepeatOff,
+                    };
+                    let icon = if word == "shuffle" { OsdIcon::Shuffle } else { OsdIcon::Repeat };
+                    Some(OsdContent::Message { icon, text: text.get().into() })
+                }
                 "track" => {
                     let (title, artist) = rest.split_once(" | ").unwrap_or((rest, ""));
                     Some(OsdContent::Track { icon: OsdIcon::Next, title: title.into(), artist: Some(artist.into()) })
@@ -413,7 +442,8 @@ mod tests {
 
     #[test]
     fn rejects_unknown_words() {
-        assert!(parse_actions("vol+ mute").unwrap_err().contains("mute"));
+        assert!(parse_actions("vol+ like").unwrap_err().contains("like"));
+        assert!(parse_actions("slider:101").is_err());
         assert!(parse_actions("vol+*x").is_err());
         assert!(parse_actions("wait:soon").is_err());
         assert_eq!(parse_actions("").unwrap(), []);
@@ -424,30 +454,40 @@ mod tests {
 /// After the first command other than `open`, the controller's own updates
 /// are ignored.
 /// - `view NAME`: a preset, among `playing`, `paused`, `searching`,
-///   `noplayer`, `unreachable`, `tv`, `error`, `automation`, `localnet`;
+///   `noplayer`, `unreachable`, `tv`, `error`, `automation`, `localnet`,
+///   `muted` (G1), `connect` (shuffle and repeat locked);
 /// - `volume N` or `volume none`: the target's volume;
+/// - `mute on|off`, `shuffle on|off|none`, `repeat on|off|none` (G1);
+/// - `track TITLE | ARTIST`, `track TITLE` or `track none`, `player NAME`:
+///   the lines cut to the menu's width (G1);
 /// - `error TEXT` or `error none`; `osd on|off` (the warning icon shows on an
 ///   error with the OSD off);
 /// - `open SECONDS` (macOS): opens the menu, as a click does, for that long,
 ///   and writes the menu's window number and the icon's frame next to FILE
 ///   (extension `.out`), for `screencapture`; on Windows, a click opens it;
-/// - `locate`: writes the icon's frame there, without opening the menu
-///   (Windows: in physical pixels of the virtual screen).
+/// - `locate`: writes the icon's frame there (Windows: in physical pixels of
+///   the virtual screen), and on macOS its image next to FILE (extension
+///   `.png`, the icon even hidden by a menu bar manager), without opening
+///   the menu;
+/// - `drift mute|shuffle|repeat` (macOS): switches that check line on screen
+///   only, as the menu once did by itself (the next refresh sets it back).
 #[cfg(any(target_os = "macos", windows))]
 fn tray_remote(app: &AppHandle, path: &std::path::Path) {
     use crate::tray::{self, Header, NowPlaying, Transport, TrayView};
-    let target = |volume| Header::Target { name: "Arc Ultra + One (Sonos)".into(), volume };
+    let target = |volume| Header::Target { name: "Arc Ultra + One (Sonos)".into(), volume, muted: false };
     let preset = |name: &str| -> Option<TrayView> {
         let playing = TrayView {
             header: target(Some(45)),
             track: Some(NowPlaying { title: "Les Nuits de juillet".into(), artist: Some("Camille Arden".into()) }),
             transport: Transport::Playing,
+            shuffle: Some(true),
+            repeat: Some(false),
             ..TrayView::default()
         };
         Some(match name {
             "playing" => playing,
             "paused" => TrayView {
-                header: Header::Target { name: "Spotify".into(), volume: Some(30) },
+                header: Header::Target { name: "Spotify".into(), volume: Some(30), muted: false },
                 transport: Transport::Paused,
                 ..playing
             },
@@ -455,17 +495,23 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
             "noplayer" => TrayView { header: Header::NoTarget(Text::NoPlayer.get()), ..TrayView::default() },
             "unreachable" => TrayView { header: Header::NoTarget(Text::SonosUnreachable.get()), ..TrayView::default() },
             "tv" => TrayView { track: None, transport: Transport::NoControls, ..playing },
+            "connect" => TrayView { switches_locked: true, ..playing },
             "error" => TrayView { error: Some(Text::SonosUnreachable.get().into()), ..playing },
             "automation" => TrayView {
-                header: Header::Target { name: "Spotify".into(), volume: None },
+                header: Header::Target { name: "Spotify".into(), volume: None, muted: false },
                 track: None,
                 transport: Transport::Unknown,
                 automation_denied: true,
                 ..playing
             },
             "localnet" => TrayView {
-                header: Header::Target { name: "Spotify".into(), volume: Some(30) },
+                header: Header::Target { name: "Spotify".into(), volume: Some(30), muted: false },
                 local_network_denied: true,
+                ..playing
+            },
+            "muted" => TrayView {
+                header: Header::Target { name: "Spotify".into(), volume: Some(0), muted: true },
+                transport: Transport::Paused,
                 ..playing
             },
             _ => return None,
@@ -487,9 +533,26 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
                     None => warn!("tray remote: unknown view {rest:?}"),
                 },
                 "volume" => {
-                    let volume = rest.parse().ok();
-                    if let Header::Target { name, .. } = &view.header {
-                        view.header = Header::Target { name: name.clone(), volume };
+                    if let Header::Target { volume, .. } = &mut view.header {
+                        *volume = rest.parse().ok();
+                    }
+                }
+                "mute" => {
+                    if let Header::Target { muted, .. } = &mut view.header {
+                        *muted = rest == "on";
+                    }
+                }
+                "shuffle" => view.shuffle = flag(rest),
+                "repeat" => view.repeat = flag(rest),
+                "track" => {
+                    view.track = (rest != "none").then(|| {
+                        let (title, artist) = rest.split_once(" | ").map_or((rest, None), |(t, a)| (t, Some(a.to_owned())));
+                        NowPlaying { title: title.to_owned(), artist }
+                    });
+                }
+                "player" => {
+                    if let Header::Target { name, .. } = &mut view.header {
+                        *name = rest.to_owned();
                     }
                 }
                 "error" => view.error = (rest != "none").then(|| rest.to_owned()),
@@ -499,6 +562,13 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
                     tray::remote_locate_icon(path.with_extension("out"));
                     #[cfg(windows)]
                     tray::remote_locate_icon(app, path.with_extension("out"));
+                    continue;
+                }
+                "drift" => {
+                    #[cfg(target_os = "macos")]
+                    tray::remote_drift(rest.to_owned());
+                    #[cfg(windows)]
+                    warn!("tray remote: `drift` is macOS only");
                     continue;
                 }
                 "open" => {
@@ -517,6 +587,16 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
             tray::remote_show(app, &view, osd);
         }
         thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// `on`, `off`, or anything else for unknown.
+#[cfg(any(target_os = "macos", windows))]
+fn flag(text: &str) -> Option<bool> {
+    match text {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
     }
 }
 

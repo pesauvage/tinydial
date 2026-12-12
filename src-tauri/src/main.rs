@@ -106,10 +106,9 @@ fn main() {
                     None
                 }
             };
-            let version = app.package_info().version.to_string();
             let handle = app.handle().clone();
             let menu_player = player.clone();
-            tray::install(&tray_icon, &version, move |event| {
+            tray::install(&tray_icon, move |event| {
                 on_tray_event(&handle, menu_player.as_ref(), &log_path, event);
             })?;
             if let Some(player) = &player {
@@ -251,6 +250,10 @@ fn on_tray_event(app: &AppHandle, player: Option<&Player>, log_path: &std::path:
                 None => warn!("no player controller, {action} dropped"),
             }
         }
+        TrayEvent::Volume(value) => match player {
+            Some(player) => player.set_volume(value),
+            None => warn!("no player controller, volume {value} dropped"),
+        },
         TrayEvent::Settings => settings::open(app),
         TrayEvent::OpenLog => open_with_default_app(log_path.into()),
         TrayEvent::Updates => open_with_default_app(tray::RELEASES_URL.into()),

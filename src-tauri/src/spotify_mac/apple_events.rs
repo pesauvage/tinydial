@@ -43,6 +43,7 @@ const TYPE_OBJECT_SPECIFIER: FourCc = four_cc(b"obj ");
 pub const TYPE_SINT32: FourCc = four_cc(b"long");
 pub const TYPE_IEEE64: FourCc = four_cc(b"doub");
 pub const TYPE_ENUMERATED: FourCc = four_cc(b"enum");
+pub const TYPE_BOOLEAN: FourCc = four_cc(b"bool");
 const CORE_SUITE: FourCc = four_cc(b"core");
 const GET_DATA: FourCc = four_cc(b"getd");
 const SET_DATA: FourCc = four_cc(b"setd");
@@ -284,6 +285,10 @@ mod tests {
             assert_eq!(coerce(&number, TYPE_SINT32).unwrap().int32Value(), 42);
             let text = NSAppleEventDescriptor::descriptorWithString(&NSString::from_str("loud"));
             assert!(coerce(&text, TYPE_SINT32).is_none());
+            let flag = NSAppleEventDescriptor::descriptorWithBoolean(1);
+            assert_eq!(coerce(&flag, TYPE_BOOLEAN).unwrap().booleanValue(), 1);
+            let zero = NSAppleEventDescriptor::descriptorWithInt32(0);
+            assert_eq!(coerce(&zero, TYPE_BOOLEAN).unwrap().booleanValue(), 0);
         });
     }
 

@@ -24,13 +24,19 @@ Un **mode API Spotify**, optionnel et sans garantie, couvre en plus les appareil
 que l'ordinateur ne pilote pas (téléphone, enceintes Connect/Cast…). Il demande un compte
 Premium et une app Spotify Developer personnelle (§3).
 
-C'est un projet perso, open source, ultra-léger. Ce n'est pas un produit Spotify et il
-n'est pas affilié à Spotify.
+C'est un projet perso, open source, ultra-léger, sous licence **GPL-3.0 ou
+ultérieure** (`LICENSE`, choix de l'utilisateur en F1). Ce n'est pas un produit Spotify
+et il n'est pas affilié à Spotify (ni à Sonos).
 
 ## 1. Périmètre
 
 ### Plateformes
-- **macOS 13+** (build universel Apple Silicon + Intel) et **Windows 10/11**.
+- **macOS 26 et suivants, sur puce Apple** (build `aarch64-apple-darwin` seul) et
+  **Windows 10/11**.
+  - Décision de l'utilisateur (03/12/2026) : plus de Mac Intel ni de macOS 13 à 25
+    (avant : macOS 13+, build universel). Seul macOS 27 sur puce Apple peut être testé,
+    et macOS 27 ne prend plus les Mac Intel. Réalisé en A2 (§9), après G1 : le code ne
+    garde aucun chemin pour un macOS antérieur à 26.
 - Linux : hors périmètre (raccourcis globaux non fiables sous Wayland).
 
 ### Langues
@@ -75,14 +81,28 @@ Le mode API s'active dans les Réglages (§7), qui affichent cet avertissement :
 | Play / Pause (bascule) | `playpause` | `GetTransportInfo` puis `Play` ou `Pause` | `GET /me/player` puis `PUT /me/player/play` ou `PUT /me/player/pause` |
 | Suivant | `next track` | `Next` | `POST /me/player/next` |
 | Précédent | `previous track` (le retour au début du morceau est intégré) | `Previous` ou `Seek` | `POST /me/player/previous` ou `seek` |
+| Couper le son (bascule, G1) | imité : `sound volume` à 0, l'ancien volume retenu | `SetGroupMute` (vraie sourdine du groupe) | imité : `PUT /me/player/volume` à 0 (E2) |
+| Lecture aléatoire (bascule, G1) | `shuffling` (lecture, puis écriture) | `GetTransportSettings` puis `SetPlayMode` | `PUT /me/player/shuffle` (E2) |
+| Répétition (oui/non, G1) | `repeating` (lecture, puis écriture) | `GetTransportSettings` puis `SetPlayMode` | `PUT /me/player/repeat` (E2) |
+| Changer d'appareil (menu, G1) | — | — | `GET /me/player/devices` puis `PUT /me/player` (E2, E3) |
 
 - Windows : l'app Spotify locale passe par les contrôles média de Windows (SMTC) pour
   play/pause, suivant, précédent et le titre. Le volume est celui de Spotify dans le
   mélangeur de volume de Windows. À valider en tâche C2 (§9).
 - Toutes les requêtes `GET /me/player` passent `additional_types=episode` pour avoir les
   titres des podcasts.
-- Hors v1 : mute, liker un morceau, shuffle/repeat, changement d'appareil, touches média
-  matérielles, choix manuel de la cible, regroupement des Sonos.
+- Hors v1 : choix manuel de la cible, regroupement des Sonos, **liker le morceau**
+  (décision de l'utilisateur en G1, 03/12/2026 : seule l'API le permet, §11).
+- **Ajoutés avant la v1** (décision de l'utilisateur, 03/12/2026, jalon G, §9) : couper
+  le son, lecture aléatoire, répétition, changement d'appareil Spotify (G1) ; touches
+  média du clavier (G2). Faisabilité par lecteur et choix de l'utilisateur : §9 G1.
+  - Couper le son, lecture aléatoire et répétition : raccourcis (§7), bulle (§5), menu
+    (§6), sur l'app Spotify et les Sonos dès G1 ; Windows en C, mode API en E2.
+  - Changement d'appareil : **mode API seulement**, par une section du menu (§6),
+    écrite avec E. Rien de visible avant.
+  - Une action impossible sur le lecteur visé affiche une bulle d'erreur, et sa ligne du
+    menu est grisée (choix de l'utilisateur) : §4 *Couper le son, lecture aléatoire et
+    répétition*.
 
 ### Cible des commandes
 Les raccourcis pilotent **une seule cible** à la fois. Elle est choisie à chaque action,
@@ -136,9 +156,14 @@ Côté API Spotify :
   - le crate `auto-launch` pour le lancement au démarrage : `SMAppService` sur macOS
     (l'app elle-même comme élément d'ouverture), clé `Run` de HKCU sous Windows (D3) ;
   - `tauri-plugin-single-instance` pour empêcher deux instances.
+- macOS : `minimumSystemVersion` à **26.0** dans `tauri.conf.json`. Tauri en fait le
+  `LSMinimumSystemVersion` de l'`Info.plist` et le `MACOSX_DEPLOYMENT_TARGET` de la
+  compilation (le binaire porte `minos 26.0`) : un macOS plus ancien refuse de lancer
+  l'app. Une seule cible, `aarch64-apple-darwin` (A2).
 - Les raccourcis sont **enregistrés auprès de l'OS** (`RegisterEventHotKey` sur macOS,
   `RegisterHotKey` sur Windows). Il n'y a **aucun hook clavier**, donc aucune permission
-  Accessibilité ou Surveillance des saisies.
+  Accessibilité ou Surveillance des saisies. Les touches média (G2) demanderaient sans
+  doute un event tap sur macOS, donc cette permission : à décider en G2.
 - `reqwest` (rustls, **timeout de 5 s** par requête), `serde` + `toml`, `tracing` pour les
   logs.
 - **App Spotify locale** :
@@ -160,7 +185,7 @@ Côté API Spotify :
   - macOS : il faut la permission **Réseau local** (`NSLocalNetworkUsageDescription`
     dans `Info.plist`), demandée à la première découverte.
 - **OSD natif**, sans webview :
-  - macOS : `NSPanel` via `objc2` ;
+  - macOS : `NSPanel` via `objc2`, fond `NSGlassEffectView` (Liquid Glass) ;
   - Windows : fenêtre Win32 en couches via le crate `windows`.
 - Une seule webview : la fenêtre **Réglages**, en HTML/CSS/TS vanilla. Elle est créée à
   l'ouverture et **détruite à la fermeture**.
@@ -410,6 +435,81 @@ Validé sur macOS par le spike (§9, étape 0). Windows : à valider en tâche C
     ouvert sans rien avoir joué, Spotify fermé, le volume du mélangeur quand Spotify
     joue sur un autre appareil.
 
+### Couper le son, lecture aléatoire et répétition
+Choix de l'utilisateur en G1 (03/12/2026). Trois actions à bascule, sans raccourci par
+défaut (§7).
+
+**Couper le son** :
+- Le raccourci coupe le son, puis le rétablit.
+- **Sonos** : vraie sourdine du groupe, sur le coordinateur (`GroupRenderingControl`,
+  `GetGroupMute` puis `SetGroupMute`). Le volume du groupe est gardé.
+- **App Spotify** : elle n'a pas de sourdine (`Spotify.sdef`). Tinydial l'imite comme le
+  bouton haut-parleur de l'app : volume à 0, et le volume d'avant est retenu, en
+  mémoire seulement, pour chaque cible. Le son est coupé quand le volume vaut 0. Le
+  rétablir remet le volume retenu ; sans volume retenu (Tinydial relancé, volume mis à 0
+  ailleurs), **30 %**. En Spotify Connect, l'appareil passe à 0. Le volume retenu est
+  oublié dès qu'une lecture du volume donne plus que 0.
+- **Volume ± pendant la sourdine** rétablit le son, en partant de l'ancien volume (comme
+  les touches du Mac) : Sonos, `SetGroupMute(0)` avant la première écriture de la
+  rafale ; app Spotify, l'écriture part du volume retenu (45 + 5 = 50, et non 0 + 5).
+  Le curseur du menu (§6) fait de même.
+- Windows (C) : sourdine de la session de Spotify dans le mélangeur
+  (`ISimpleAudioVolume::SetMute`), vraie sourdine. Mode API (E2) : imitée comme l'app
+  (`PUT /me/player/volume`), impossible si `supports_volume` est faux.
+
+**Lecture aléatoire** et **répétition** :
+- Bascule oui/non. La répétition est celle de la playlist ou de l'album ; **pas de
+  « répéter le titre »** (l'app Spotify du Mac ne le connaît pas, choix de
+  l'utilisateur : même comportement partout). Si un lecteur répète un titre (réglé
+  ailleurs), le raccourci désactive la répétition.
+- **App Spotify** : propriétés `shuffling` (`pShu`) et `repeating` (`pRep`), lues puis
+  écrites (~100 ms). La « lecture aléatoire intelligente » (Smart Shuffle) n'y apparaît
+  pas. **Retard de relecture** (mesuré en G1) : après une écriture, Spotify relit
+  l'ancienne valeur pendant 120 à 250 ms, parfois plus de 300 ms. La valeur écrite fait
+  donc foi **2 s** : un second appui dans ce délai part d'elle sans relire, et le
+  rafraîchissement du menu la montre.
+- **Sonos** : `GetTransportSettings` donne le `PlayMode`, `SetPlayMode` l'écrit. Les
+  deux réglages sont dans le même mode : `NORMAL`, `REPEAT_ALL`, `REPEAT_ONE`,
+  `SHUFFLE_NOREPEAT`, `SHUFFLE` (aléatoire + répéter tout), `SHUFFLE_REPEAT_ONE`. Une
+  bascule ne change que sa moitié. Refusé sur l'entrée TV ou ligne (pas d'envoi). Une
+  radio refuse `SetPlayMode` (erreur UPnP 712, vérifié le 05/12/2026 sur Sonos Radio) :
+  même bulle ; le journal dit « SetPlayMode refused (UPnP 712) on a Stream source ».
+  **Pas de grisé d'avance sur une radio** (choix de l'utilisateur, 07/12/2026) : rien ne
+  le dit avant l'appui (`GetCurrentTransportActions` ne parle pas des modes), et deviner
+  d'après l'URI serait fragile ; le refus à l'appui suffit.
+- **Sonos en Spotify Connect** (vérifié le 05/12/2026) : pas de 712. `SetPlayMode` est
+  accepté et relayé à Spotify, avec un retard variable, mais `GetTransportSettings`
+  relit toujours `NORMAL` : une bascule activait donc toujours le réglage. Choix de
+  l'utilisateur (05/12/2026) : quand l'app Spotify du Mac pilote le groupe (même morceau,
+  comme l'exception « même appareil » du §1), Tinydial lit et écrit le réglage dans
+  l'app (`shuffling`, `repeating`), qui connaît l'état réel. Sinon (Connect piloté
+  depuis un téléphone, app fermée), refus « Action non disponible sur cette source » et
+  lignes grisées. Windows (C) : à revoir avec SMTC.
+- **Lecture automatique de Spotify** (morceaux proposés après la fin d'un album ou
+  d'une playlist, vu le 05/12/2026) : Spotify ignore l'aléatoire et la répétition, par
+  l'app comme par le relais d'une Sonos ; l'app répond pourtant « ok » à `set
+  shuffling`, et la bulle dit « Aléatoire : oui » à tort. **Limite connue, sans
+  correction** (choix de l'utilisateur, 07/12/2026) : une relecture après ~1 s la
+  verrait, au prix d'un délai sur chaque bascule. README, *Known limitations*.
+- Windows (C) : SMTC, `TryChangeShuffleActiveAsync` et `TryChangeAutoRepeatModeAsync`
+  (`List` ou `None`), état dans `GetPlaybackInfo()` (`IsShuffleActive`,
+  `AutoRepeatMode`, et `Controls.IsShuffleEnabled` / `IsRepeatEnabled` pour savoir si
+  Spotify les accepte). Mode API (E2) : `PUT /me/player/shuffle?state=`,
+  `PUT /me/player/repeat?state=context|off`, état dans `shuffle_state` et
+  `repeat_state`, refus dans `actions.disallows` (`toggling_shuffle`,
+  `toggling_repeat_context`).
+
+**Action impossible** sur le lecteur visé (choix de l'utilisateur) : la bulle d'erreur
+le dit, et la ligne du menu est grisée quand Tinydial le sait d'avance. Sonos sur
+l'entrée TV ou ligne : « Action non disponible sur cette source », comme pour
+Play/Pause. Un refus de `SetPlayMode` donne le même message. Sonos en Spotify Connect
+que l'app du Mac ne pilote pas : même message, « Lecture aléatoire » et « Répétition »
+grisées (le reste du menu reste actif).
+
+**État** : le rafraîchissement du §6 lit aussi la sourdine, la lecture aléatoire et la
+répétition de la cible (Sonos : `GetGroupMute`, `GetTransportSettings`, ou l'app en
+Spotify Connect ; app : volume, `shuffling`, `repeating`), pour les coches du menu.
+
 ### API Spotify : Play / Pause
 1. **`GET /me/player` frais** avant chaque bascule. On accepte la latence pour ne pas
    basculer sur un état périmé (pause faite depuis le téléphone, par exemple).
@@ -439,6 +539,20 @@ Validé sur macOS par le spike (§9, étape 0). Windows : à valider en tâche C
 | `device.is_restricted == true` | « Appareil non contrôlable à distance », sauf si une Sonos peut être pilotée (§1 *Cible des commandes*) |
 | `supports_volume == false` | Actions volume : « Volume non contrôlable sur cet appareil » |
 
+### API Spotify : changement d'appareil (G1, à écrire en E2 et E3)
+Choix de l'utilisateur en G1 (03/12/2026) : une section « Lire sur » du menu (§6), comme
+la section « Sortie » du menu Son de macOS. Mode API connecté seulement ; pas de
+raccourci.
+- Liste : `GET /me/player/devices`, lue avec l'état du menu (à son ouverture). Elle ne
+  contient que les appareils du compte (Mac, PC, téléphone, enceintes connectées au
+  compte) : ni les Sonos ni les Google Cast que l'app Spotify trouve sur le réseau local
+  (§9, étape 0). Les appareils `is_restricted` n'y figurent pas.
+- Clic : `PUT /me/player` avec `{"device_ids": ["<id>"]}` (un seul identifiant, sinon
+  `400`), sans `play` : la lecture garde son état (lecture ou pause). Scope
+  `user-modify-playback-state`, déjà demandé. Puis lecture de l'état (~400 ms) ; la
+  bulle n'affiche rien de plus que l'erreur éventuelle.
+- Erreurs : table *Réponses HTTP* ci-dessous.
+
 ### API Spotify : réponses HTTP
 | Code | Comportement |
 |---|---|
@@ -457,7 +571,8 @@ Pilotage en UPnP/SOAP sur le port 1400, validé par le spike Sonos (§9, étape 
 
 - **Découverte** :
   - SSDP (`urn:schemas-upnp-org:device:ZonePlayer:1`) au démarrage, au réveil, après un
-    changement de réseau, et quand une enceinte connue ne répond plus ;
+    changement de réseau, et quand une enceinte connue ne répond plus. Pendant la veille,
+    rien ne part : le réveil relance la découverte (§6 *Rafraîchissement de l'état*) ;
   - une découverte qui ne trouve **aucune enceinte** est relancée après 5, 15 puis 60 s,
     puis plus avant le prochain déclencheur (décision de l'utilisateur, 29/11/2026, après
     le test B5 : l'invite du coupe-feu, encore ouverte, avait bloqué les réponses). Cela
@@ -489,6 +604,12 @@ Pilotage en UPnP/SOAP sur le port 1400, validé par le spike Sonos (§9, étape 
     `Previous`. Une session qui a déjà joué garde en pause titre, position et URI du
     morceau (`x-sonos-spotify:spotify:track:…` dans le `<res>` de la DIDL).
     `GetMediaInfo` ne donne qu'un identifiant de session (`x-sonos-vli:…`).
+  - Une **radio** (Sonos Radio, vu le 05/12/2026) n'a ni `Seek` ni `Previous` :
+    erreur UPnP 701 (`GetCurrentTransportActions` : `Set, Stop, Pause, Play, Next`).
+    Sur une source de flux (`Source::Stream`), cette 701 donne « Action non disponible
+    sur cette source », comme l'entrée TV (choix de l'utilisateur, 07/12/2026) ; le
+    journal dit « Seek refused (UPnP 701) on a Stream source ». Sur les autres sources,
+    une 701 reste une erreur UPnP (c'est ce que répond un ancien coordinateur).
 - **Titre** : métadonnées DIDL de `GetPositionInfo` (`dc:title`, `dc:creator`).
 - **Entrée TV ou entrée ligne** (`x-sonos-htastream:`, `x-rincon-stream:`) : le volume
   fonctionne ; Play/Pause, Suivant et Précédent affichent « Action non disponible sur
@@ -503,7 +624,9 @@ Pilotage en UPnP/SOAP sur le port 1400, validé par le spike Sonos (§9, étape 
 - **Erreurs** :
   - enceinte injoignable (timeout 2 s) : « Sonos injoignable », puis nouvelle
     découverte ;
-  - erreur UPnP : « Action impossible sur cette enceinte », avec le code dans le log.
+  - erreur UPnP : « Action impossible sur cette enceinte », avec le code dans le log ;
+    sauf les refus de la source (712 de `SetPlayMode`, 701 de `Seek` et `Previous` sur
+    une radio) : « Action non disponible sur cette source ».
 
 Toutes les erreurs sont écrites dans le log (§8).
 
@@ -516,10 +639,10 @@ Toutes les erreurs sont écrites dans le log (§8).
   - `canJoinAllSpaces` + `fullScreenAuxiliary` (visible sur tous les bureaux et au-dessus
     des apps en plein écran) ;
   - niveau `statusBar` ;
-  - fond : **`NSGlassEffectView`** (verre Liquid Glass, style `.regular`) sur macOS 26 et
-    plus, avec `cornerRadius` égal à la moitié de la hauteur (26 pt sur 3 lignes) et le
-    contenu dans `contentView`. Sur macOS 13 à 15 : `NSVisualEffectView` (`.hudWindow`,
-    fond derrière la fenêtre), arrondi par une image de masque, avec un filet de 0,5 pt ;
+  - fond : **`NSGlassEffectView`** (verre Liquid Glass, style `.regular`), avec
+    `cornerRadius` égal à la moitié de la hauteur (26 pt sur 3 lignes) et le contenu
+    dans `contentView`. Le repli des macOS 13 à 15 (`NSVisualEffectView` arrondi par une
+    image de masque) est retiré en A2 ;
   - **transparence : celle du système**, sans réglage propre à Tinydial. La bulle suit
     Réglages Système → Apparence → « Liquid Glass » (choix Transparent ou Teinté sur
     macOS 26, curseur de transparent à teinté sur macOS 27), ainsi que « Réduire la
@@ -529,8 +652,7 @@ Toutes les erreurs sont écrites dans le log (§8).
     le verre. **Vérifié à l'écran (D4, macOS 27.2)** : le style `.regular` suit tout
     seul le curseur (tout à gauche, tout à droite), « Réduire la transparence » et
     « Augmenter le contraste », exactement comme un menu système, et en direct (sans
-    réaffichage). Sur macOS 13 à 15, `NSVisualEffectView` devient opaque tout seul avec
-    « Réduire la transparence ».
+    réaffichage).
 - **Windows** : fenêtre `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
   WS_EX_TOPMOST | WS_EX_TOOLWINDOW`, affichée en `SW_SHOWNOACTIVATE`, DPI-aware par écran.
   Style Fluent : coins de 8 px, fond presque opaque (le flou acrylique n'est
@@ -561,7 +683,13 @@ Toutes les erreurs sont écrites dans le log (§8).
     presque opaque.
 
 ### Affichage
-- Position, toujours sur l'**écran qui contient le curseur** :
+- Position, sur l'**écran où le système affiche sa propre bulle de volume** (décision de
+  l'utilisateur, 08/12/2026, tâche D6 ; jusque-là, l'écran qui contient le curseur) :
+  - macOS : l'écran de la **fenêtre active**, comme la bulle de volume de macOS (vu par
+    l'utilisateur avec deux écrans), et non celui de la souris ;
+  - Windows : le même écran que la bulle de volume de Windows 11, à vérifier sur le PC
+    de l'utilisateur (C) ;
+- Place sur cet écran :
   - macOS : **en haut au centre**, 6 pt sous l'encoche (`NSScreen.safeAreaInsets`), ou
     6 pt sous la barre des menus sur un écran sans encoche. Une bulle détachée, jamais
     collée à l'encoche ;
@@ -582,6 +710,10 @@ Toutes les erreurs sont écrites dans le log (§8).
     (§7), le nom du lecteur au-dessus de la barre, avec le même libellé que la ligne du
     lecteur dans le menu (§6) ;
   - Lecture, Pause, Début du morceau : icône et texte ;
+  - couper le son, lecture aléatoire, répétition (G1, choix de l'utilisateur : icône et
+    texte court) : « Son coupé » (`speaker.slash.fill`), « Aléatoire : oui » /
+    « Aléatoire : non » (`shuffle`), « Répétition : oui » / « Répétition : non »
+    (`repeat`). Au retour du son, la bulle de volume, au volume rétabli ;
   - Suivant, Précédent : **deux lignes**, le titre (SF Pro 13 pt semibold) puis
     l'artiste (12 pt regular, gris secondaire). Windows : Segoe UI Variable 14 px ;
   - erreur : icône d'alerte orange et texte sur **3 lignes au plus** (coupé avec « … »
@@ -604,7 +736,7 @@ Toutes les erreurs sont écrites dans le log (§8).
   - un nouveau titre relance le défilement, un nouveau volume non ;
   - les erreurs ne défilent jamais : elles passent à la ligne.
 - Durée, réinitialisée à chaque action :
-  - volume, Lecture, Pause, Début du morceau : 1,2 s ;
+  - volume, Lecture, Pause, Début du morceau, son coupé, aléatoire, répétition : 1,2 s ;
   - titre : 3 s, prolongée le temps du défilement (7 s au plus) ;
   - erreur : 3 s ;
   - comme dans la maquette, toute bulle dont une ligne défile reste le temps du
@@ -620,9 +752,9 @@ Toutes les erreurs sont écrites dans le log (§8).
 - **Désactivable** dans les Réglages.
 
 Réglages validés par le spike de l'étape 3 (macOS), conservés par la passe design :
-- coins arrondis par une **image de masque** sur le fond flouté (repli macOS 13 à 15 ;
-  `NSGlassEffectView` a son propre `cornerRadius`). Arrondir le calque laisse voir le
-  rectangle de la fenêtre aux coins ;
+- coins arrondis par le `cornerRadius` de `NSGlassEffectView` (le spike arrondissait
+  un fond flouté par une image de masque, car arrondir le calque laissait voir le
+  rectangle de la fenêtre aux coins ; ce fond est retiré en A2) ;
 - icône de volume : 4 symboles distincts (haut-parleur seul, puis 1, 2 ou 3 ondes),
   **alignés à gauche et non redimensionnés**, pour que le haut-parleur reste fixe. Les
   ondes inactives sont masquées, pas grisées ;
@@ -654,7 +786,7 @@ Réglages validés par D4 (macOS 27.2) :
     `displayIfNeeded` sur sa fenêtre avant de le copier, sinon le premier affichage
     après un passage clair/sombre garde l'ancien filtre ;
   - mesuré : identique au pixel près à un vrai libellé (clair), et avec « Réduire la
-    transparence ». Sur le flou de macOS 13 à 15 : couleurs simples, sans filtre ;
+    transparence » ;
 - les textes sont libérés quand la bulle se cache (28 Mo au lieu de 33) ;
 - la mise en page, les hauteurs, la position sous l'encoche et le calcul du défilement
   sont dans `osd/layout.rs`, indépendants de la plateforme. Métriques Windows (C1),
@@ -665,10 +797,20 @@ Réglages validés par D4 (macOS 27.2) :
   n'existe pas), de mêmes valeurs que les bandes.
 
 ### Quand l'OSD est désactivé
-Les erreurs restent visibles ailleurs :
+L'erreur d'une **action ratée** (raccourci, clic du menu) reste visible ailleurs :
 - dans l'icône du tray, un **triangle ⚠ orange remplace la molette** (§6 *Icône*) ;
-- la première ligne du menu affiche la dernière erreur, jusqu'à la prochaine action
-  réussie. Cette ligne est là aussi quand l'OSD est activé.
+- la première ligne du menu affiche cette erreur, jusqu'à la prochaine action réussie
+  (« Sonos injoignable » part aussi avec la prochaine découverte réussie). Cette ligne
+  est là aussi quand l'OSD est activé.
+
+Un **échec en fond** (découverte, rafraîchissement) n'ajoute ni ligne « Erreur : » ni
+triangle : quand plus rien n'est pilotable, l'en-tête le dit (« Sonos injoignable »,
+« Aucun lecteur trouvé ») et l'icône montre le triangle, OSD activé ou non ; tant
+qu'un lecteur est pilotable (l'app Spotify du Mac, par exemple), rien ne signale les
+Sonos qui ne répondent pas. Choix de l'utilisateur (07/12/2026) : loin de chez lui, il
+aurait sinon eu le triangle toute la journée, et la ligne « Erreur : Sonos
+injoignable » alors que Spotify marchait sur le Mac. La ligne de permission Réseau
+local (§6) reste comme avant.
 
 Les états « Reconnexion nécessaire » et « Hors ligne » utilisent toujours ce mécanisme,
 que l'OSD soit activé ou non.
@@ -677,38 +819,96 @@ que l'OSD soit activé ou non.
 
 ```
 ⚠ Erreur : Sonos injoignable          (jusqu'au prochain succès, §5)
-♪ Titre                               (informatif ; l'artiste en sous-titre, macOS 14+)
+♪ Titre                               (informatif ; l'artiste dessous)
   Artiste
 🔈 Nom du lecteur · 45 %              (informatif : « Spotify », « Arc Ultra + One (Sonos) »…)
+   🔈 ━━━━━━━━●────────── 🔊          (curseur de volume, G1)
+   Son coupé                          (ligne à coche, G1)
+──────────────                        (mode API connecté seulement, E3 :)
+ Lire sur                             (titre de section)
+ (●) MacBook Air                      (une ligne par appareil, l'actif en couleur d'accent)
+ (○) iPhone
 ──────────────
 ⏮ Précédent                 ⌃⌥⌘←
 ⏯ Pause                     ⌃⌥⌘ Espace   (« Lecture » quand la cible est en pause)
 ⏭ Suivant                   ⌃⌥⌘→
 ──────────────
+✓ Lecture aléatoire                   (lignes à coche, G1)
+  Répétition
+──────────────
 ⚙ Réglages…                 ⌘,
 ▤ Ouvrir le journal
-⇩ Tinydial x.y.z — Voir les mises à jour   (ouvre la page Releases GitHub)
+⇩ Mises à jour…                       (ouvre la page Releases GitHub ; version dans Réglages)
 ⏻ Quitter                   ⌘Q
 ```
 - Une icône SF Symbol (image *template*) sur chaque ligne : `music.note`, `hifispeaker`,
   `backward.fill`, `play.fill` / `pause.fill`, `forward.fill`, `gearshape`, `doc.text`,
   `arrow.down.circle`, `power`. **macOS 27 masque par défaut les images des lignes de
-  menu** (`NSMenuItem.preferredImageVisibility`) : Tinydial suit le système (pas d'icônes sur
-  macOS 27, icônes sur 13 à 26), sauf l'icône d'alerte orange des lignes d'erreur et de
-  permission, toujours visible (choix de l'utilisateur, D2). Segoe Fluent Icons sous
-  Windows.
+  menu** (`NSMenuItem.preferredImageVisibility`, absent de macOS 26) : Tinydial suit le
+  système (pas d'icônes sur macOS 27, icônes sur macOS 26), sauf l'icône d'alerte
+  orange des lignes d'erreur et de permission, toujours visible (choix de
+  l'utilisateur, D2). Segoe Fluent Icons sous Windows.
 - Précédent, Lecture/Pause et Suivant sont **trois lignes**, avec le raccourci affiché à
   droite par le système (seulement s'il est enregistré). Le spike de D2 a écarté la
   rangée « palette » ⏮ ⏯ ⏭ : macOS n'y affiche pas d'infobulle, donc nulle part où
-  montrer les raccourcis (choix de l'utilisateur, D2). Le menu est le même de macOS 13
-  à 27, et sous Windows.
+  montrer les raccourcis (choix de l'utilisateur, D2). Le menu est le même sur macOS 26
+  et 27, et sous Windows.
   - ⏯ dit « Pause » pendant la lecture, « Lecture » sinon ;
   - les trois lignes sont grisées sans lecteur, et pour un groupe Sonos sur son entrée
     TV ou ligne ;
   - un clic fait la même chose que le raccourci (bulle comprise).
-- Titre, artiste et nom du lecteur sont coupés par le système à la largeur du menu. Sur
-  macOS 13 (pas de sous-titre), le titre et l'artiste tiennent sur une ligne :
-  « Titre – Artiste ».
+- **Volume, mute, lecture aléatoire, répétition** (choix de l'utilisateur en G1,
+  03/12/2026) :
+  - sous la ligne du lecteur, un **curseur de volume** de 0 à 100, comme le réglage Son
+    du Centre de contrôle (petit haut-parleur à gauche, grand à droite). Le menu reste
+    ouvert pendant qu'on le fait glisser ; chaque position passe par la logique de
+    volume du §4 (bulle comprise, anti-rebond, relatif pour les Sonos). Il montre le
+    volume de la cible, 0 quand le son est coupé ; grisé sans lecteur ou sans volume
+    connu. Un rafraîchissement ne le déplace pas pendant qu'on le tient ;
+  - juste dessous, la ligne à coche **« Son coupé »** (le mute va avec le volume, choix
+    de l'utilisateur), cochée quand le son est coupé. Son coupé, la ligne du lecteur
+    dit « Spotify · son coupé » ;
+  - une section **« Lecture aléatoire »** et **« Répétition »**, deux lignes à coche
+    sous Suivant ;
+  - les trois lignes à coche montrent leur raccourci comme les autres, sont grisées
+    sans lecteur, et « Lecture aléatoire » et « Répétition » aussi pour un groupe Sonos
+    sur son entrée TV ou ligne. Un clic fait la même chose que le raccourci ;
+  - images (macOS 26) : `speaker.slash`, `shuffle`, `repeat`.
+  - Windows (C) : le menu natif de la zone de notification ne peut pas porter de
+    curseur ; les lignes à coche, oui. Le curseur reste à trouver en C (fenêtre propre
+    à Tinydial, ou rien).
+  - Réalisation macOS du curseur : une vue propre (haut-parleurs `speaker.fill` et
+    `speaker.wave.3.fill` en 12 pt, `NSSlider` continu de 0 à 100) qui prend la largeur
+    du menu ; chaque valeur nouvelle part vers le contrôleur (`Msg::SetVolume`), qui la
+    passe à la machine de volume comme une cible absolue (`Press::To`). Une lecture
+    tardive ne la défait pas.
+- **Largeur du menu** (choix de l'utilisateur en G1, en deux temps) : la colonne des
+  titres prend la ligne la plus longue, celle des raccourcis le plus large (« ⌃⌥⌘
+  Espace »), et le curseur remplit le reste.
+  - La ligne des mises à jour dit seulement « Mises à jour… » (« Check for
+    Updates… ») ; la version est dans Réglages → Général.
+  - **Largeur fixe** : titre, artiste et nom du lecteur sont des lignes dessinées par
+    Tinydial (vues propres, comme le curseur), qui prennent la largeur du menu et
+    coupent leur texte avec « … ». La largeur ne dépend plus du morceau : **257 pt** en
+    français, 273 pt en anglais (avant G1 : 373 pt, plus avec un titre long). Le conseil
+    sous « Aucun lecteur trouvé » reste entier (261 pt). Les lignes d'alerte (erreur,
+    autorisations) restent des lignes ordinaires et élargissent le menu tant qu'elles
+    sont là (« Autoriser Tinydial à piloter Spotify… » : 389 pt).
+  - Ces lignes suivent la colonne des coches, que macOS ne montre que si une ligne est
+    cochée (les titres reculent de 13,5 pt sans elle). Mesuré sur macOS 27, images
+    masquées ; sur macOS 26, elles dessinent aussi leur image (`music.note`,
+    `hifispeaker`), avec des marges **à vérifier** sur cette version.
+- **« Lire sur »** (mode API connecté seulement, E3 ; choix de l'utilisateur en G1) : une
+  section entre le volume et Précédent, comme « Sortie » dans le menu Son de macOS. Titre
+  de section (`NSMenuItem.sectionHeader`), puis une ligne par appareil de
+  `GET /me/player/devices` : son nom, une icône ronde selon son `type`
+  (`laptopcomputer`, `desktopcomputer`, `iphone`, `hifispeaker`, `tv`…), l'appareil
+  actif dans un rond en couleur d'accent. Lignes dessinées par Tinydial (vues propres),
+  car macOS 27 masque les images des lignes. Un clic transfère la lecture (§4 *API
+  Spotify : changement d'appareil*). Pas de raccourci.
+- Titre, artiste et nom du lecteur sont coupés par Tinydial à la largeur du menu
+  (*Largeur du menu*), sur deux lignes. Windows : « Titre – Artiste » sur une ligne du
+  menu natif, qui l'élargit (à revoir en C).
 - Réalisation macOS : un menu AppKit (items, cible et délégué propres à Tinydial) dans le
   `NSMenu` d'un menu muda vide, que `tray-icon` ouvre au clic. Les changements passent
   par la file principale de GCD, qui tourne pendant qu'un menu est ouvert (pas les
@@ -752,8 +952,9 @@ que l'OSD soit activé ou non.
 - Au démarrage : « Recherche des lecteurs… ».
 - Aucun lecteur (Spotify fermé, aucune Sonos, et mode API désactivé ou sans appareil
   actif) : « Aucun lecteur trouvé », avec le sous-titre « Lancez Spotify ou vérifiez le
-  réseau Sonos » (macOS 14+). Un groupe Sonos connu mais injoignable : « Sonos
-  injoignable » (§1, règle 8). Les trois commandes sont grisées.
+  réseau Sonos ». Un groupe Sonos connu mais injoignable : « Sonos
+  injoignable » (§1, règle 8). Les trois commandes sont grisées, et l'icône montre le
+  triangle orange (§6 *Icône*), OSD activé ou non.
 - Mode API, reconnexion nécessaire ou à J-7 : voir §3.
 - Permission macOS manquante : la ligne nomme la permission, avec une icône d'alerte
   orange, et elle est **cliquable** (ouvre la page concernée des Réglages Système) :
@@ -762,8 +963,10 @@ que l'OSD soit activé ou non.
   - Réseau local : « Autoriser l'accès au réseau local… », jusqu'à la prochaine
     découverte réussie. Elle repose sur un indice (échec de la découverte avec
     `EHOSTUNREACH`, §9 B3) : aucune API ne dit si la permission est accordée.
-- Erreur récente : « Erreur : <message> » au-dessus de l'en-tête, avec l'icône
-  d'alerte orange, jusqu'au prochain succès (§5).
+- Erreur d'une action (raccourci, clic du menu) : « Erreur : <message> » au-dessus de
+  l'en-tête, avec l'icône d'alerte orange, jusqu'au prochain succès (§5). Pas pour un
+  échec en fond (découverte, rafraîchissement) : l'en-tête le dit déjà (choix de
+  l'utilisateur, 07/12/2026).
 
 ### Icône
 - macOS : image *template* de 18 pt (PNG de 18 et 36 px dans la même image, pour les
@@ -782,11 +985,16 @@ que l'OSD soit activé ou non.
   - volume arrondi au cran le plus proche, sauf que 0 % et 100 % ne s'affichent que pour
     un volume exactement nul ou maximal (à 3 %, l'icône montre 10 %) ;
   - sans lecteur, ou volume pas encore lu : l'icône fixe (molette pleine, arc plein) ;
-  - son coupé : rien de particulier (volume 0 : l'image 0 %). La sourdine d'un groupe
-    Sonos n'est pas lue ;
+  - son coupé : l'image 0 %, pour l'app Spotify (volume 0) comme pour un groupe Sonos
+    en sourdine, dont la sourdine est lue avec son état (G1) ;
   - groupe Sonos : le volume du groupe, comme la ligne du menu ;
-  - **erreur avec l'OSD désactivé** (§5) : un **triangle ⚠ orange remplace la molette**,
-    l'arc continue de montrer le volume. Cette image n'est pas *template* : elle est
+  - **rien à piloter** (« Sonos injoignable », « Aucun lecteur trouvé »), que la bulle
+    soit activée ou non, et **action ratée avec l'OSD désactivé** (§5) : un **triangle
+    ⚠ orange remplace la molette**, l'arc continue de montrer le volume (l'arc fixe sans
+    cible). Pas de triangle tant qu'un lecteur est pilotable, même si les Sonos ne
+    répondent pas (choix de l'utilisateur, 07/12/2026). La règle (`icon_choice`) est
+    commune à macOS et Windows ; l'icône de Windows reste fixe pour l'instant : à
+    vérifier en C. Cette image n'est pas *template* : elle est
     dessinée à chaque affichage, l'arc dans la couleur de texte de la barre des menus
     (`labelColor`, même gris que les icônes *template*, mesuré), le triangle en
     `systemOrange`. Elle remplace la pastille monochrome P1 de D1, qui attirait trop peu
@@ -798,7 +1006,9 @@ que l'OSD soit activé ou non.
 ### Rafraîchissement de l'état
 Le menu montre la cible qu'une action viserait (§1), son état, son titre et son volume.
 Une lecture : les lecteurs (comme pour une action), puis l'état de la cible
-(~50 ms : état, titre et volume ; pour un groupe Sonos, aussi sa source).
+(~50 ms : état, titre et volume ; pour un groupe Sonos, aussi sa source). Depuis G1,
+aussi la sourdine, la lecture aléatoire et la répétition (§4) ; une action qui les
+change met le menu à jour d'après sa réponse.
 - Au démarrage, et après chaque action (la bulle donne déjà l'état : Lecture/Pause
   change tout de suite, le nouveau titre arrive avec celui de la bulle).
 - **À l'ouverture du menu** (`menuNeedsUpdate:` ; sous Windows, l'appui sur le bouton,
@@ -813,6 +1023,18 @@ Une lecture : les lecteurs (comme pour une action), puis l'état de la cible
   - **suspendu** pendant la veille et le verrouillage de session (y compris le
     changement d'utilisateur), avec une lecture immédiate au réveil et au
     déverrouillage.
+  - Pendant la veille, les changements de réseau et les nouveaux essais de découverte
+    attendent aussi le réveil, qui relance l'une et l'autre. En effet, Power Nap
+    réveille le Mac par moments sans signaler de réveil : avant, chacun de ces réveils
+    partiels relançait la découverte et la lecture des lecteurs (vu le 08/12/2026, choix
+    de l'utilisateur : les ignorer).
+- À chaque rafraîchissement (ouverture du menu comprise), les trois lignes à coche
+  (Son coupé, Lecture aléatoire, Répétition) sont comparées à l'état voulu et remises en
+  ordre, avec un avertissement dans le journal. Le 07/12/2026, « Son coupé » s'est
+  affichée cochée sous « Sonos injoignable » alors que Tinydial ne l'avait jamais
+  cochée (journal : aucune sourdine lue, menu jamais ouvert depuis une capture sans
+  coche). La cause n'est pas trouvée et ne se reproduit pas. Comme le menu n'est
+  réappliqué que quand son contenu change, la coche restait.
 - L'app Spotify locale et les coordinateurs Sonos sont relus en local aux mêmes moments
   (quelques ms par requête). La découverte SSDP n'est relancée que dans les cas prévus
   au §4 *Sonos* : au **réveil**, et après un **changement de réseau** (adresse IPv4
@@ -879,6 +1101,12 @@ applications, comme les autres fenêtres ; la bulle et le menu suivent le mode W
     n'arrive jamais au champ : l'autre app s'ouvre, Tinydial perd le focus et la saisie
     s'annule.
   - Bouton ✕ pour effacer, et bouton « Valeurs par défaut ».
+  - Lignes, dans l'ordre (G1) : Volume +, Volume −, Couper le son, Lecture / Pause,
+    Suivant, Précédent, Lecture aléatoire, Répétition. **Couper le son, Lecture
+    aléatoire et Répétition n'ont pas de raccourci par défaut** (choix de l'utilisateur,
+    03/12/2026 : pas de conflit avec d'autres apps ; une lettre suivrait la touche
+    physique, ⌃⌥⌘M s'afficherait « ⌃⌥⌘, » en AZERTY ; G2 traitera peut-être la touche
+    mute du clavier). Le changement d'appareil n'a pas de raccourci.
 - **Général** :
   - incrément de volume (2–50, défaut 5) ;
   - groupe **Bulle** :
@@ -966,6 +1194,9 @@ volume_down   = "Ctrl+Alt+Cmd+Down"
 play_pause    = "Ctrl+Alt+Cmd+Space"
 next_track    = "Ctrl+Alt+Cmd+Right"
 prev_track    = "Ctrl+Alt+Cmd+Left"
+mute          = ""    # G1 : sans raccourci par défaut
+shuffle       = ""
+repeat        = ""
 # Windows : "Ctrl+Alt+Shift+Up" etc.
 ```
 - Écriture **atomique** (fichier temporaire, puis rename).
@@ -994,16 +1225,28 @@ prev_track    = "Ctrl+Alt+Cmd+Left"
 - Accessible via le menu « Ouvrir le journal ».
 
 ### macOS
-- `.dmg` universel, **signé ad-hoc** (`signingIdentity = "-"`), non notarisé.
+- `.dmg` pour puce Apple seulement (`Tinydial_<version>_aarch64.dmg`, cible
+  `aarch64-apple-darwin`, A2), **signé ad-hoc** (`signingIdentity = "-"`), non notarisé.
   `LSUIElement` (pas d'icône dans le Dock).
 - Icône de l'app : la molette (Logo-2), en squircle, variantes claire et sombre
   (`design/logo/logo-2-molette-macos-light.svg`, `-macos-dark.svg`), générée par
   `tauri icon`. Sans couleur propre : macOS 26 la teinte lui-même avec l'accent.
 - Premier lancement, à documenter dans le README :
-  - macOS 15+ : lancer l'app, refuser l'avertissement, puis Réglages Système →
+  - lancer l'app, refuser l'avertissement, puis Réglages Système →
     Confidentialité et sécurité → **« Ouvrir quand même »** ;
   - alternative : `xattr -dr com.apple.quarantine /Applications/Tinydial.app`.
-  - À valider sur la version actuelle de macOS.
+  - À valider sur la version actuelle de macOS. Écrit dans le README en F1, d'après
+    cette spec ; à vérifier en F2 sur un Mac non géré, avec le dmg de la release.
+- **Mac géré par MDM** (constaté le 28/11/2026 sur macOS 27.2.1, Workspace ONE) : si le
+  profil impose `DisableOverride = 1` (`defaults read "/Library/Managed
+  Preferences/com.apple.systempolicy.managed" DisableOverride`), « Ouvrir quand même »
+  ne fonctionne pas : il réaffiche « Élément « SCVC.app » non ouvert » (vu sous l'ancien nom) (boutons
+  « Placer dans la corbeille » et « Terminé », sans « Ouvrir » ni mot de passe), et
+  Gatekeeper tue l'app à chaque lancement (« Terminating process due to Gatekeeper
+  rejection » dans le journal système). Seule une app signée Developer ID
+  et notarisée passerait. Sur un tel Mac, compiler l'app localement (`npx tauri build`),
+  car une app compilée sur place n'est pas mise en quarantaine. Retirer la quarantaine
+  contournerait la politique de l'employeur : à voir avec son service informatique.
 
 ### Windows
 - Installeur **NSIS**, **par utilisateur** (sans droits admin), non signé. Un
@@ -1021,7 +1264,8 @@ prev_track    = "Ctrl+Alt+Cmd+Left"
 
 ### Releases
 - GitHub Actions sur un tag `v*`, avec les artefacts attachés à la Release GitHub.
-- Pas d'auto-update en v1 : un item du menu mène à la page Releases.
+- Mises à jour automatiques : **ajoutées avant la v1** (décision de l'utilisateur,
+  03/12/2026, G3). D'ici là, un item du menu mène à la page Releases.
 
 ### Désinstallation
 - Item « Réinitialiser et quitter » dans les Réglages : il supprime le lancement au
@@ -1126,7 +1370,8 @@ l'utilisateur teste sur sa machine, puis un commit. Statut des tâches : ⏳ à 
    - ouverture et fermeture d'une fenêtre factice pour vérifier que la webview est
      libérée.
 2. **CI** — ✅ build GitHub Actions (`.github/workflows/build.yml`, lancement manuel ou
-   tag `v*`) : dmg universel et installeur NSIS, OK le 24/11/2026. La validation des
+   tag `v*`) : dmg universel (puce Apple seule depuis A2) et installeur NSIS, OK le
+   24/11/2026. La validation des
    installeurs sur machine est faite aux jalons A (macOS) et C (Windows).
 3. **Spike OSD natif** — ✅ macOS le 28/11/2026 (`src-tauri/src/osd/`,
    `src-tauri/src/osd_spike.rs`) :
@@ -1141,10 +1386,60 @@ l'utilisateur teste sur sa machine, puis un commit. Statut des tâches : ⏳ à 
      l'animation).
 
 ### Jalon A — Fondations macOS
-- ⏳ **A1. Packaging macOS** : installer le dmg produit par la CI (« Run workflow »),
+- ✅ **A2. Mac minimum : puce Apple et macOS 26** (décision de l'utilisateur, 03/12/2026,
+  §1), après G1, sur la branche du jalon G : `minimumSystemVersion` 26.0, build
+  `aarch64-apple-darwin` seul (CI et dmg), suppression des replis pour macOS 13 à 25
+  (fond de la bulle sans Liquid Glass et `TINYDIAL_OSD_NO_GLASS`, variantes du menu
+  sans sous-titre ni images), spec (§1, §2, §5, §6, §8, mentions « non testé macOS 13
+  à 26 ») et README (*Requirements*). *Terminé quand* build, tests et CI passent et que
+  le code ne garde aucun chemin pour une version antérieure à macOS 26.
+  - Fait le 04/12/2026 (branche `milestone-g-extras`, rapport `A2-REPORT.md`),
+    macOS 27.2 :
+    - retiré : le fond flouté de la bulle (`NSVisualEffectView`, image de masque, filet,
+      couleurs sans filtre), `TINYDIAL_OSD_NO_GLASS` et le test `glass_available` ; la
+      bulle est toujours un `NSGlassEffectView`. La variante du menu sans sous-titre
+      (`setSubtitle:`, macOS 13) était déjà partie avec G1 (lignes dessinées par
+      Tinydial) : restaient des commentaires, corrigés ;
+    - gardé : les deux tests `respondsToSelector:` de `preferredImageVisibility`, qui
+      séparent macOS 26 (images des lignes affichées, propriété absente) de macOS 27
+      (images masquées), réunis dans une fonction ; les marges des lignes dessinées avec
+      image restent **à vérifier sur macOS 26** (§6) ;
+    - `minimumSystemVersion` 26.0 : Tauri l'écrit en `LSMinimumSystemVersion` et en
+      fait le `MACOSX_DEPLOYMENT_TARGET` (§2). CI : cible `aarch64-apple-darwin`, dmg
+      `Tinydial_<version>_aarch64.dmg` dans
+      `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/` ; runner
+      `macos-latest`, qui est l'image macOS 26 arm64 de GitHub depuis l'été 2026 ;
+    - vérifié : `cargo build` sans avertissement, `cargo test` (340 tests), `cargo
+      check` Windows ; `npx tauri build --bundles app` : `lipo -info` → arm64 seul,
+      `LSMinimumSystemVersion` 26.0, `minos 26.0` (`vtool`), signature ad hoc et
+      *hardened runtime* ; la commande de la CI rejouée en local (`CI=true`, `--target
+      aarch64-apple-darwin`, dmg) donne le même résultat dans le dmg ;
+    - captures avant/après (`--osd-remote` et `--tray-remote`, lancés à la suite sur
+      le même écran) : 14 bulles (7 en clair sur blanc, 7 en sombre sur noir)
+      identiques au pixel près, à un écart infime près sur une (barre de volume) ;
+      5 variantes du menu sans aucun pixel écarté de plus de 5 % (le menu s'est
+      ouvert 1 pt plus à gauche). Images dans `design/review/out/a2/` ;
+    - README (*Requirements*, *Build from source*) validé par l'utilisateur le
+      04/12/2026 ;
+    - CI sur GitHub (run 47372955536, `dev` à `0006581`, après la fusion de G1 et A2,
+      poussé avec l'accord de l'utilisateur) : les deux jobs verts ; artefact
+      `tinydial-macOS` = `Tinydial_0.1.0_aarch64.dmg` (2,6 Mo), app arm64 seule
+      (`lipo -info`) et `LSMinimumSystemVersion` 26.0 ; installeur Windows produit.
+      Reste : les marges des lignes avec image sur macOS 26 (§6).
+- 🔄 **A1. Packaging macOS** : installer le dmg produit par la CI (« Run workflow »),
   passer Gatekeeper, vérifier la translocation et l'absence d'icône dans le Dock.
   *Terminé quand* la procédure exacte de premier lancement est notée au §8 et
   fonctionne sur le macOS actuel.
+  - 28/11/2026 : dmg de la CI (run 46138055182) universel, signé ad-hoc, *hardened
+    runtime* actif, `LSUIElement`. Installé dans `/Applications`, sans translocation.
+    Lancé sans quarantaine, l'app tourne normalement.
+  - Bloqué sur le Mac de l'utilisateur, géré par MDM (§8 *Mac géré par MDM*) :
+    « Ouvrir quand même » ne peut pas réussir. Décision de l'utilisateur : sur ce Mac,
+    app compilée localement. La procédure pour un dmg téléchargé reste à valider sur un
+    Mac non géré, reportée à F1, puis à F2 (pas de Mac non géré disponible en F1 ; la
+    procédure est écrite dans le README d'après le §8).
+  - *Hardened runtime* : envoyer des Apple Events à Spotify exige l'entitlement
+    `com.apple.security.automation.apple-events` (traité en B2).
 
 ### Jalon B — Le cœur sur macOS
 *Livrable* : SCVC, installé depuis le dmg, pilote **au quotidien** l'app Spotify et les
@@ -1377,7 +1672,12 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     de la bulle (Windows, CI).
   - À tester sur le PC : tout l'affichage, les raccourcis, la répétition, l'acrylique.
 - 🔄 **C2. App Spotify locale, Windows** : spike (SMTC, volume dans le mélangeur,
-  « Précédent », Spotify Connect), puis implémentation.
+  « Précédent », Spotify Connect), puis implémentation. Depuis G1 : couper le son
+  (`ISimpleAudioVolume::SetMute`), lecture aléatoire et répétition par SMTC, si Spotify
+  les accepte (§4 *Couper le son, lecture aléatoire et répétition*) ; lignes à coche du
+  menu, et une solution (ou rien) pour le curseur de volume (§6). Largeur du menu : sous
+  Windows, « Titre – Artiste » élargit le menu natif ; le couper à une longueur fixe,
+  comme sur Mac (§6 *Largeur du menu*).
   - Écrit : `spotify_win/` (§4 *App Spotify locale*), branché comme `spotify_mac` dans
     le contrôleur et le choix de la cible ; `--spotify-cli` commun (`spotify_cli.rs`).
   - À tester sur le PC : les points inconnus du §4.
@@ -1509,8 +1809,8 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
       plaque ; une seule variante (claire). Vérifiées dans la barre des menus et dans le
       Finder (vues en icônes et en liste) ;
     - non testé ici : écran sans encoche (pas d'écran externe ; la position est
-      couverte par un test), macOS 13 à 15 (repli vu seulement en forçant
-      `SCVC_OSD_NO_GLASS=1` sur macOS 27), macOS 26 ;
+      couverte par un test), macOS 26 (le repli des macOS 13 à 15, vu seulement en
+      forçant `SCVC_OSD_NO_GLASS=1` sur macOS 27, est retiré en A2) ;
     - 247 tests verts.
     - validé par l'utilisateur le 30/11/2026 : captures (page locale) et les deux écarts
       au §5 (pas d'échelle à l'entrée ; bulle de volume prolongée quand le nom du lecteur
@@ -1553,12 +1853,37 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     menu, le nouveau titre dans le menu. L'essai a montré un clignotement à
     l'ouverture (le menu changeait ligne par ligne) : corrigé, le menu attend sa
     lecture (§6), puis réessayé : OK.
-  - Non testé ici : macOS 13 à 26 (sous-titre, images des lignes), écran non Retina,
-    Windows.
-  - **À tester chez l'utilisateur** (Sonos) : menu et icône pendant la lecture sur le
-    groupe, volume changé depuis l'app Sonos (icône à jour en 15 s au plus), entrée TV
-    (commandes grisées), réveil après veille (Sonos retrouvées), changement de réseau
-    (Wi-Fi coupé puis rallumé : découverte 2 s après), permission Réseau local.
+  - Non testé ici : macOS 26 (images des lignes), écran non Retina, Windows.
+  - **Essayé chez l'utilisateur avec les Sonos** (Arc Ultra et One, du 05 au 08/12/2026,
+    branche `sonos-checks`, rapport `SONOS-REPORT.md`). Tout est conforme :
+    - menu et icône pendant la lecture, sur une enceinte puis sur le groupe « Arc Ultra +
+      One » : titre, lecteur, volume, curseur et coches justes ;
+    - volume changé hors de Tinydial (comme le ferait l'app Sonos) : lu au relevé
+      suivant, 1,4 s après ;
+    - entrée TV : Précédent, Lecture, Suivant, Lecture aléatoire et Répétition grisés ;
+    - **Wi-Fi coupé puis rallumé** (08/12, version de `f38fd3a`, geste de l'utilisateur
+      dans le Centre de contrôle) :
+      - à la coupure, découverte 2,0 s après, en échec (« Network is unreachable »).
+        Les groupes connus sont gardés, sans ligne « Erreur : » ni triangle ;
+      - au retour, découverte **2,0 s après le dernier changement** : Sonos retrouvées
+        en 27 ms par l'enceinte connue, puis lecteurs relus ;
+    - **veille du Mac** (08/12) :
+      - au réveil, la découverte part dans la même milliseconde et retrouve les Sonos en
+        385 ms. Les lecteurs sont relus 0,6 s après le réveil ;
+      - au déverrouillage, relecture immédiate ;
+      - aucun relevé périodique pendant la veille. Mais pendant les réveils partiels du
+        Mac (Power Nap), chaque changement de réseau relançait la découverte et la
+        lecture des lecteurs, sans effet visible. Choix de l'utilisateur (08/12) : les
+        ignorer. Ces changements de réseau et les nouveaux essais de découverte
+        attendent maintenant le réveil (§6), commit `44cf021`, avec un test du
+        contrôleur (348 tests) ;
+      - vérifié le 12/12 avec cette version installée, sur une veille de 2 min 22 s :
+        deux réveils partiels (4 puis 5 changements de réseau) sans découverte ni
+        lecture. Au réveil, Sonos retrouvées en 342 ms ;
+    - redémarrage du Mac (05/12) : relance à l'ouverture de session, Sonos trouvées au
+      3e essai (après 5 puis 15 s) ;
+    - permission Réseau local : accordée sans invite visible, la découverte trouve les
+      Sonos.
 - ✅ **D5. Langues** (§1 *Langues*), avant D3 : tous les textes visibles (bulle, menu,
   messages d'erreur, journal exclu) dans un seul mécanisme de traduction, français et
   anglais ; langue lue au lancement (macOS : langues préférées ; Windows : langue de
@@ -1603,7 +1928,7 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
       pour SCVC seul par l'argument `-AppleLanguages '(en)'` : rien n'a changé dans le
       système, rien à remettre ;
     - installeur NSIS en français et en anglais : fait par le jalon C (sa branche) ;
-    - non testé ici : Windows (langue lue, menu de repli), macOS 13 à 26.
+    - non testé ici : Windows (langue lue, menu de repli), macOS 26.
 - ✅ **D3. Fenêtre Réglages** (§7) : lecteurs, capture des raccourcis, options,
   lancement au démarrage, réinitialisation. Décider ici si les Réglages tournent dans un
   processus séparé (§2). Design D1 : onglets dans la barre d'outils, groupe « Bulle »
@@ -1656,13 +1981,153 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
       au jalon C : accent, état de Spotify, noms des touches, clé `Run`, WebView2) ;
     - limite : un raccourci gardé par une autre app (⌘Espace de Raycast) ne peut pas
       être saisi (§7).
+- ⏳ **D6. Écran de la bulle** (§5 *Affichage*, décision de l'utilisateur, 08/12/2026) :
+  la bulle s'affiche sur l'écran où le système affiche sa propre bulle de volume, et non
+  plus sur celui de la souris. macOS : l'écran de la fenêtre active. Windows : à
+  relever sur le PC de l'utilisateur. *Terminé quand* la bulle et celle du système
+  apparaissent sur le même écran, avec deux écrans, la souris sur l'un et la fenêtre
+  active sur l'autre, sur Mac et sur Windows.
 
 ### Jalon E — Mode API Spotify
 - ⏳ **E1.** Auth (§3) : PKCE, serveur de callback, `token.json` (0600 / DPAPI), refresh
   avec mutex, `invalid_grant`, expiration à 6 mois.
 - ⏳ **E2.** Client API (§4) : cache d'état, table des erreurs, intégration aux règles de
-  choix de la cible.
-- ⏳ **E3.** Onglet « Mode API Spotify » des Réglages, avec l'avertissement du §1.
+  choix de la cible. Depuis G1 : couper le son (imité par le volume), lecture aléatoire,
+  répétition (§4 *Couper le son, lecture aléatoire et répétition*), et l'état lu pour
+  les coches et le curseur du menu ; liste des appareils et transfert (§4 *API Spotify :
+  changement d'appareil*).
+- ⏳ **E3.** Onglet « Mode API Spotify » des Réglages, avec l'avertissement du §1. Depuis
+  G1 : la section « Lire sur » du menu (§6).
+
+### Jalon G — Fonctions en plus (avant la v1)
+Décision de l'utilisateur (03/12/2026) : trois fonctions qui étaient hors v1 (§1) entrent
+dans la v1. Une session par tâche, **une à la fois**, sur la branche
+`milestone-g-extras`, dans l'ordre G1, G2, G3 (G3 juste avant la release, car elle
+dépend des versions publiées). Chaque tâche commence par la faisabilité par lecteur et
+les choix de l'utilisateur, notés ici avant le code.
+- ✅ **G1. Actions en plus** : mute, liker le morceau, lecture aléatoire, répétition,
+  changement d'appareil Spotify. Pour chaque action : ce que permet chaque lecteur (app
+  Spotify sur macOS et Windows, Sonos, API Spotify), raccourci, bulle, ligne du menu,
+  Réglages. Ce qui ne passe que par l'API Spotify attend le jalon E. *Terminé quand*
+  les actions retenues marchent sur le Mac avec l'app Spotify (et les Sonos si elles
+  sont joignables), avec leurs textes en français et en anglais, et que ce qui reste
+  (Windows, mode API) est décrit pour C et E.
+  - ✅ Faisabilité (03/12/2026, Mac de l'utilisateur, Spotify 1.3.11, macOS 27.2 ;
+    `spike/spotify_mac.py` et `spike/sonos.py`, nouvelles commandes `extras`,
+    `shuffle`, `repeat`, `star`, `gmute`, `playmode`). États notés avant chaque essai et
+    remis après. **Sonos injoignables** (recherche vide, adresses connues muettes) : leur
+    colonne vient de la documentation UPnP, à vérifier.
+
+    | Action | App Spotify (Mac) | Sonos | Windows (C) | API (E) |
+    |---|---|---|---|---|
+    | Couper le son | Imité (volume 0, ancien volume retenu) | `SetGroupMute`, à vérifier | `ISimpleAudioVolume::SetMute`, à vérifier | Imité (`volume_percent=0`) |
+    | Lecture aléatoire | `shuffling` lu et écrit, ~100 ms ; 10/10 allers-retours, un raté au tout premier essai (OK renvoyé, relu inchangé à 0,3 s) | `SetPlayMode`, à vérifier ; refus probable en Spotify Connect (UPnP 712) | SMTC, à vérifier | `PUT /me/player/shuffle` |
+    | Répétition | `repeating` lu et écrit, ~100–260 ms, **oui/non seulement** | `SetPlayMode` | SMTC | `PUT /me/player/repeat` |
+    | Liker | **Impossible** : `starred` en lecture seule, sa lecture échoue (−10000), son écriture est refusée (−10006) | Impossible | Impossible | `PUT /me/library?uris=` et `GET /me/library/contains` (scopes `user-library-modify`, `user-library-read`) ; `PUT /me/tracks` retiré en février 2026 pour les apps en mode développement |
+    | Changer d'appareil | Impossible | Sans objet | Impossible | `GET /me/player/devices`, `PUT /me/player` (appareils du compte seulement) |
+
+    `Spotify.sdef` donne le même code (`pReE`) à `shuffling enabled` et `repeating
+    enabled` : inutilisables.
+  - Choix de l'utilisateur (03/12/2026), une question à la fois :
+    - actions : **tout sauf le like** (hors v1, §11). Couper le son, lecture aléatoire
+      et répétition en G1 sur le Mac ; changement d'appareil avec E (mode API seulement) ;
+    - action impossible : **bulle d'erreur et ligne du menu grisée** (pas d'action
+      cachée) ;
+    - couper le son : **bascule** ; Volume ± (et le curseur) rétablit le son en partant
+      de l'ancien volume ; sans ancien volume connu, 30 % (§4) ;
+    - répétition : **oui/non partout**, pas de « répéter le titre » ;
+    - raccourcis : **aucun par défaut** (§7) ;
+    - bulle : **icône et texte court** (§5) ;
+    - menu : un **curseur de volume** sous la ligne du lecteur (demande de
+      l'utilisateur, fonction nouvelle), **« Son coupé » juste dessous** (le mute avec le
+      volume), **« Lecture aléatoire » et « Répétition »** dans leur section (§6) ;
+    - changement d'appareil : une **section « Lire sur »** comme « Sortie » dans le menu
+      Son de macOS, mode API seulement, sans raccourci (§4, §6) ;
+    - textes (page locale avec les captures) : **validés** ; seul changement demandé, un
+      menu moins large : la ligne des mises à jour devient « Mises à jour… », puis, le
+      menu restant trop large avec un titre long, **largeur fixe et titres coupés**
+      (titre, artiste et lecteur dessinés par Tinydial ; pas « couper seulement » ni
+      « masquer les raccourcis ») (§6).
+  - Écrit (Mac ; app Spotify et Sonos) :
+    - Sonos : `GetGroupMute` / `SetGroupMute`, `GetTransportSettings` / `SetPlayMode`
+      (refus 712 → « Action non disponible sur cette source ») ; une écriture de volume
+      relative lève la sourdine ; commandes `--sonos-cli mute`, `modes`, `shuffle`,
+      `repeat` ;
+    - app Spotify : `shuffling` et `repeating` en Apple Events (booléens), valeur écrite
+      qui fait foi 2 s (§4) ; commandes `--spotify-cli shuffle|repeat [on|off]` ;
+    - contrôleur : actions Couper le son, Lecture aléatoire, Répétition ; volume retenu
+      par cible pour la sourdine de l'app ; curseur du menu par la machine de volume ;
+      état lu au rafraîchissement ; bulles ;
+    - menu macOS : curseur, ligne « Son coupé », section Lecture aléatoire / Répétition ;
+      titre, artiste et lecteur dessinés par Tinydial, menu de largeur fixe ; ligne
+      « Mises à jour… » ; Windows : les trois lignes à coche, sans curseur ;
+    - Réglages → Raccourcis : trois lignes de plus (8 en tout, elles tiennent) ;
+    - outils : `--dev-actions` (`mute`, `shuffle`, `repeat`, `slider:N`),
+      `--tray-remote` (`view muted`, `mute`, `shuffle`, `repeat`, `track`, `player`),
+      `--osd-remote` (`muted`, `shuffle`, `repeat`).
+  - Essais (03/12/2026) : `cargo test` (340 tests), `cargo check` Windows passent.
+    Chaîne complète avec l'app Spotify (`--dev-actions`, journal) : son coupé à 0 avec
+    75 retenu, retour à 75 ; Volume + pendant la sourdine → 80 ; doubles appuis sur
+    Lecture aléatoire et Répétition (valeur écrite, pas de relecture) ; curseur à 40 puis
+    75 ; état final identique au départ. Captures des bulles, du menu et de l'onglet
+    Raccourcis en français et en anglais. Sonos injoignables : non essayé sur appareil.
+  - Gestes de l'utilisateur (04/12/2026, version de dev, app Spotify en pause), tous
+    réussis et vérifiés dans le journal : raccourcis Couper le son (⌃⌥M) et Lecture
+    aléatoire (⌃⌥S) définis dans Réglages → Raccourcis et affichés dans le menu ; curseur
+    du menu (bulle qui suit, une écriture à la fin du glissement, 33 %) ; ⌃⌥M coupe le
+    son (33 % retenus) et le rétablit, Volume + pendant la sourdine repart de 33 (→ 38) ;
+    ⌃⌥S, 14 appuis jusqu'à 8 par seconde, alternent sans erreur ; Répétition par le menu,
+    oui puis non. État final : aléatoire activé, répétition désactivée (comme avant) ;
+    volume laissé à 38 % (choix de l'utilisateur). Rapport : `G1-REPORT.md`.
+  - **Essais Sonos** (du 05 au 08/12/2026, Arc Ultra et One, branche `sonos-checks`,
+    version de `dev` installée, puis celle de la branche ; rapport `SONOS-REPORT.md`) :
+    - sourdine de groupe : `SetGroupMute` sur le coordinateur, relue juste ; un membre
+      répond 701. Volume ± pendant la sourdine la lève (`SetGroupMute(0)` avant le
+      snapshot), aussi au milieu d'une rafale. Groupe « Arc Ultra + One » : les deux
+      enceintes suivent le volume du groupe ;
+    - aléatoire et répétition sur une file Sonos : `SetPlayMode` d'une moitié du mode,
+      bulles ~80 ms après la touche ; sur une radio (Sonos Radio) : **712**, bulle
+      « Action non disponible sur cette source » ;
+    - entrée TV : sourdine et volume marchent ; Lecture/Pause, aléatoire et répétition
+      refusés sans envoi, bulle d'erreur ~50 ms après la touche ; menu : Précédent,
+      Lecture, Suivant, Lecture aléatoire et Répétition grisés ;
+    - menu pendant la lecture (une enceinte, puis le groupe) : titre, lecteur et
+      volume, curseur, coches justes, tout actif ;
+    - **Spotify Connect** : `SetPlayMode` accepté (pas de 712) et relayé à Spotify, mais
+      relu `NORMAL` : la bascule activait toujours, coches vides. Corrigé selon le choix
+      de l'utilisateur (§4) : par l'app quand elle pilote le groupe, sinon refus et lignes
+      grisées (commit `a6fbcc2`, 3 tests de plus ; `--tray-remote` : `view connect`).
+      Vérifié sur le groupe : l'aléatoire bascule par l'app (bulle 69–84 ms après la
+      touche, coches justes) ; Spotify quitté, refus et lignes grisées. En lecture
+      automatique (morceaux proposés après la fin d'un album), Spotify ignore
+      l'aléatoire, quel que soit le chemin : l'app répond « ok » sans l'appliquer ;
+    - défaut vu par l'utilisateur (07/12) : « Son coupé » cochée sous « Sonos
+      injoignable ». Les coches sont maintenant remises en ordre à chaque
+      rafraîchissement (§6, commit `adc8284`) ;
+    - triangle et ligne « Erreur : » : nouvelle règle de l'utilisateur (07/12, §5,
+      §6 *Icône*), commit `04961b0` ;
+    - réponses de l'utilisateur (07/12) aux questions des essais : pas de grisé d'avance
+      sur une radio ; Précédent sur une radio → « Action non disponible sur cette
+      source » (commit `29411a5`, test avec un faux serveur à plusieurs réponses) ;
+      libellé « SetPlayMode refused (UPnP 712) » dans le journal ; lecture automatique
+      de Spotify : limite connue (§4, README, commit `a038044`) ;
+    - **Précédent sur une radio**, essayé le 08/12 avec la version de `f38fd3a`, sur
+      l'Arc Ultra (Sonos Radio), par la touche ⌃⌥⌘← : position au-delà de 3 s, donc
+      `Seek`, qui répond 701. Bulle « Action non disponible sur cette source » 84 ms
+      après la touche, vue par l'utilisateur. Journal : « Seek refused (UPnP 701) on a
+      Stream source ». Le cas `Previous`, sous 3 s, n'est couvert que par le test ;
+    - Sonos remises en état le 08/12, au choix de l'utilisateur : deux groupes séparés
+      (leur état normal), Arc Ultra à 32 % et One à 12 %, mode `NORMAL`, sans sourdine.
+- ⏳ **G2. Touches média du clavier** (⏯, ⏭, ⏮, et peut-être les touches de volume) :
+  faisabilité sur macOS (event tap et permission Accessibilité, ou autre voie) et
+  Windows, choix de l'utilisateur (quelles touches, réglage activé ou non par défaut,
+  ce que deviennent les touches de volume du Mac). *Terminé quand* les touches retenues
+  pilotent le lecteur sur le Mac, avec la permission expliquée dans l'app et le README.
+- ⏳ **G3. Mises à jour automatiques** : vérification des versions publiées,
+  téléchargement et installation (`tauri-plugin-updater` ou autre), signature des mises
+  à jour, permissions macOS gardées ou non d'une version à l'autre (app signée ad hoc),
+  réglage pour la désactiver, README (« nothing sent over the Internet »). *Terminé
+  quand* une mise à jour d'une version à la suivante marche de bout en bout sur le Mac.
 
 ### Jalon F — Release
 - ✅ **F0. Nom** (décision de l'utilisateur, 02/12/2026), avant F1 : choisir avec
@@ -1708,10 +2173,40 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     les envois SSDP passent ; les Sonos n'étaient pas joignables (le spike non plus),
     **test des Sonos avec Tinydial à refaire**. Clos le 03/12/2026 (validé par
     l'utilisateur).
-- ⏳ **F1. README** : installation, permissions macOS (Automatisation, Réseau local),
+- ✅ **F1. README** : installation, permissions macOS (Automatisation, Réseau local),
   Sonos, premier lancement macOS et Windows ; mode API : guide Spotify Developer, section
   Sécurité (modèle et révocation). Passage de SCVC à Tinydial (F0) : quitter et
   supprimer `SCVC.app`, permissions à redonner, données reprises.
+  - Choix de l'utilisateur (03/12/2026) :
+    - README **en anglais seul** (`README.md`) ; la règle de `CLAUDE.md` suit ;
+    - licence **GPL-3.0-or-later**, « Copyright (C) 2026 pesauvage » ; `LICENSE` est le
+      texte de gnu.org ;
+    - Windows et mode API, pas encore prêts : **une ligne en haut** (« macOS only for
+      now… »), rien d'autre. L'installation Windows (SmartScreen), le guide Spotify
+      Developer et la section Sécurité viendront avec C et E3 ;
+    - captures : 3 PNG en clair, en anglais, dans `docs/` (la bulle, le menu, les
+      Réglages) ; à la relecture, seule la bulle est gardée ;
+    - pas de Mac non géré pour l'instant : la procédure du dmg téléchargé est écrite
+      d'après le §8 et vérifiée en F2.
+    - à la relecture, **retirés du README** : le cas du Mac géré par MDM et le passage
+      de SCVC à Tinydial (F0). La reprise des données de SCVC reste dans l'app (§7).
+    - à la relecture aussi : pas de sommaire ; une section « Why » (l'histoire de
+      l'utilisateur : Toastify sous Windows ne règle que le mélangeur de volume, aucune
+      app légère multiplateforme pour piloter le volume de Spotify sur tout appareil) ;
+      « Features » (5 points : raccourcis, appareil qui joue, choix automatique, bulle
+      et icône, léger, gratuit et privé) ; sections « Use », `config.toml`, journal et
+      Réglages retirées, avec les captures du menu et des Réglages : seule la capture
+      de la bulle reste (`docs/bubble.png`).
+  - Clos le 03/12/2026 (README relu et validé par l'utilisateur). Restent pour F2 : la
+    procédure du dmg téléchargé sur un Mac non géré, et la page Releases, vide jusqu'à
+    la release. Avec C et E3 : Windows, le guide Spotify Developer et la section
+    Sécurité (rapport F1).
+  - Contenu : pourquoi Tinydial, ses fonctions, configuration requise, installation et
+    premier lancement (« Open Anyway », `xattr`), permissions (Automatisation, Réseau
+    local, coupe-feu), Sonos
+    (`sonos_hosts`), désinstallation, limites connues, compiler depuis les
+    sources, licence. Chaque fait vérifié dans le
+    code ou la spec (rapport F1).
 - ⏳ **F2.** Release v1.0.0.
 
 ### Tests unitaires
@@ -1734,6 +2229,14 @@ Sur la logique pure :
   régulièrement (5 utilisateurs, Premium du propriétaire, expiration à 6 mois). Le
   modèle « chacun son Client ID » isole au maximum l'app, mais un changement d'API peut
   exiger un correctif rapide. Le mode local n'en dépend pas.
+  - Annonce du 08/12/2026 (Spotify for Developers) : le mode développement devient le
+    niveau **Personal** (toujours 5 utilisateurs par app) ; l'« Extended Quota » devient
+    le niveau **Business**, ouvert à toute entreprise vérifiée (KYB). Nouvelles
+    conditions (Developer Terms et Policy), en vigueur pour les développeurs existants le
+    **07/01/2027** : à relire avant E et F2. Depuis juillet 2026, le quota est compté par
+    compte développeur (jusqu'à 25 Client ID), et un 429 de quota porte
+    `"reason": "QUOTA_EXCEEDED"` (à distinguer du 429 de débit en E2). Rien ne change
+    pour les endpoints du lecteur, PKCE, les scopes ni l'expiration à 6 mois (déjà au §3).
 - **Reconnexion tous les 6 mois** (mode API) : imposée par Spotify, on ne peut que
   l'annoncer.
 - **AppleScript de Spotify** : ce dictionnaire n'est pas garanti par Spotify, qui
@@ -1758,6 +2261,13 @@ Sur la logique pure :
 ## 11. Pistes après la v1
 
 Rien de cette section n'entre en v1 (décision de l'utilisateur, 28/11/2026).
+
+- **Liker le morceau** (écarté de la v1 en G1, 03/12/2026) : seule l'API Spotify le
+  permet (`PUT /me/library?uris=…`, `DELETE /me/library`, `GET /me/library/contains`,
+  scopes `user-library-modify` et `user-library-read`). Il marcherait pour toute cible
+  dont Tinydial connaît l'URI du morceau : l'app Spotify (`id of current track`) comme
+  une Sonos en Spotify Connect (`<res>` de la DIDL). L'app Spotify du Mac ne le permet
+  pas (`starred` en lecture seule et en panne).
 
 - **Backend Google Cast** : piloter les enceintes et TV Google Cast (Google Home Mini,
   TV Sony BRAVIA…) sans l'app Spotify de l'ordinateur ni le mode API.

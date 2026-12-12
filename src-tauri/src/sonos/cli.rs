@@ -1,15 +1,20 @@
-//! Dev tool: `tinydial --sonos-cli [--host IP]… COMMAND…` runs the Sonos backend
-//! once, without starting Tauri, prints results and timings, and exits.
-//! SOAP calls are logged to stderr with their duration.
+//! Dev tool: `tinydial --sonos-cli [--host IP]… [--group NAME] COMMAND…` runs
+//! the Sonos backend once, without starting Tauri, prints results and
+//! timings, and exits. SOAP calls are logged to stderr with their duration.
 //!
-//! Commands run in order after one discovery, on the target group (the first
-//! playing group, else the first paused group with a source, else the first
-//! group by name):
+//! Commands run in order after one discovery, on the target group: the group
+//! whose name contains NAME (`--group`, case ignored), else the first playing
+//! group, else the first paused group with a source, else the first group by
+//! name:
 //!   discover        SSDP answers and topology
 //!   refresh         discover again: known speakers first, then SSDP
-//!   state           status of every group and each speaker's own volume
+//!   state           status, mute and play mode of every group, and each
+//!                   speaker's own volume
 //!   vol +N | vol -N SnapshotGroupVolume then SetRelativeGroupVolume
 //!   playpause | next | prev
+//!   mute            GetGroupMute, then SetGroupMute to the other value
+//!   modes           GetGroupMute and GetTransportSettings (shuffle, repeat)
+//!   shuffle | repeat  switch it (SetPlayMode), as the shortcut does
 //!   wait MS         pause between commands
 //!
 //! `sonos_hosts` is read from the real `config.toml` (read only); `--host`
@@ -25,8 +30,9 @@ use crate::config;
 
 pub const FLAG: &str = "--sonos-cli";
 
-const USAGE: &str = "usage: tinydial --sonos-cli [--host IP]... COMMAND...
-commands: discover | refresh | state | vol +N | vol -N | playpause | next | prev | wait MS";
+const USAGE: &str = "usage: tinydial --sonos-cli [--host IP]... [--group NAME] COMMAND...
+commands: discover | refresh | state | vol +N | vol -N | playpause | next | prev
+          mute | modes | shuffle | repeat | wait MS";
 
 /// Runs the CLI and exits if `--sonos-cli` is on the command line; returns
 /// otherwise.
@@ -46,11 +52,23 @@ enum Command {
     PlayPause,
     Next,
     Previous,
+    Mute,
+    Modes,
+    Shuffle,
+    Repeat,
     Wait(Duration),
 }
 
-fn parse(args: Vec<String>) -> Result<(Vec<String>, Vec<Command>), String> {
+/// The command line: manual hosts, the group asked for, the commands.
+struct Parsed {
+    hosts: Vec<String>,
+    group: Option<String>,
+    commands: Vec<Command>,
+}
+
+fn parse(args: Vec<String>) -> Result<Parsed, String> {
     let mut hosts = Vec::new();
+    let mut group = None;
     let mut commands = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -58,6 +76,10 @@ fn parse(args: Vec<String>) -> Result<(Vec<String>, Vec<Command>), String> {
         commands.push(match arg.as_str() {
             "--host" => {
                 hosts.push(operand("IP")?);
+                continue;
+            }
+            "--group" => {
+                group = Some(operand("NAME")?);
                 continue;
             }
             "discover" => Command::Discover,
@@ -70,6 +92,10 @@ fn parse(args: Vec<String>) -> Result<(Vec<String>, Vec<Command>), String> {
             "playpause" => Command::PlayPause,
             "next" => Command::Next,
             "prev" => Command::Previous,
+            "mute" => Command::Mute,
+            "modes" => Command::Modes,
+            "shuffle" => Command::Shuffle,
+            "repeat" => Command::Repeat,
             "wait" => {
                 let ms = operand("MS")?;
                 Command::Wait(Duration::from_millis(
@@ -82,12 +108,12 @@ fn parse(args: Vec<String>) -> Result<(Vec<String>, Vec<Command>), String> {
     if commands.is_empty() {
         return Err("no command".into());
     }
-    Ok((hosts, commands))
+    Ok(Parsed { hosts, group, commands })
 }
 
 fn run(args: Vec<String>) -> i32 {
     init_logging();
-    let (extra_hosts, commands) = match parse(args) {
+    let Parsed { hosts: extra_hosts, group: wanted, commands } = match parse(args) {
         Ok(parsed) => parsed,
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
@@ -114,7 +140,17 @@ fn run(args: Vec<String>) -> i32 {
     let groups = sonos.groups().to_vec();
     println!("discovery: {} group(s) in {} ms", groups.len(), started.elapsed().as_millis());
     print_groups(&groups);
-    let Some(target) = target(&sonos, &groups) else {
+    let target = match &wanted {
+        Some(name) => match named(&groups, name) {
+            Some(group) => Some(group),
+            None => {
+                eprintln!("no group named like {name:?}");
+                return 1;
+            }
+        },
+        None => target(&sonos, &groups),
+    };
+    let Some(target) = target else {
         println!("no Sonos group");
         return if commands.iter().all(|c| matches!(c, Command::Discover)) { 0 } else { 1 };
     };
@@ -146,6 +182,23 @@ fn run(args: Vec<String>) -> i32 {
             Command::Previous => sonos.previous(&target).map(|outcome| {
                 println!("prev: {outcome:?} in {} ms", ms());
             }),
+            Command::Mute => sonos.group_mute(&target).and_then(|muted| {
+                sonos.set_group_mute(&target, !muted)?;
+                let after = sonos.group_mute(&target)?;
+                println!("mute: {muted} -> {} in {} ms, read back {after}", !muted, ms());
+                Ok(())
+            }),
+            Command::Modes => sonos.group_mute(&target).and_then(|muted| {
+                let mode = sonos.play_mode(&target)?;
+                println!("modes: muted {muted}, {} ({mode:?}) in {} ms", mode.to_upnp(), ms());
+                Ok(())
+            }),
+            Command::Shuffle => sonos.change_play_mode(&target, |m| m.with_shuffle_switched()).map(|mode| {
+                println!("shuffle: now {} ({mode:?}) in {} ms", mode.to_upnp(), ms());
+            }),
+            Command::Repeat => sonos.change_play_mode(&target, |m| m.with_repeat_switched()).map(|mode| {
+                println!("repeat: now {} ({mode:?}) in {} ms", mode.to_upnp(), ms());
+            }),
         };
         if let Err(e) = result {
             if sonos.needs_discovery() {
@@ -172,6 +225,14 @@ fn print_groups(groups: &[Group]) {
             members.join(", ")
         );
     }
+}
+
+/// The group whose name contains `name`, case ignored.
+fn named(groups: &[Group], name: &str) -> Option<Group> {
+    let name = name.to_lowercase();
+    let group = groups.iter().find(|g| g.name().to_lowercase().contains(&name))?;
+    println!("target: « {} » (--group)", group.name());
+    Some(group.clone())
 }
 
 /// Rules 1 and 7 of SPEC §1 restricted to Sonos: the first playing group,
@@ -249,6 +310,9 @@ fn state(sonos: &Sonos, groups: &[Group]) {
             }
             Err(e) => println!("« {} »: {} ({e})", group.name(), e.user_message()),
         }
+        let muted = sonos.group_mute(group).map_or_else(|e| format!("? ({e})"), |m| m.to_string());
+        let mode = sonos.play_mode(group).map_or_else(|e| format!("? ({e})"), |m| m.to_upnp().to_owned());
+        println!("  group mute {muted} · play mode {mode}");
         println!("  speaker volumes: {}", speaker_volumes(sonos, group));
     }
 }

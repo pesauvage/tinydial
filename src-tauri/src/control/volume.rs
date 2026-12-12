@@ -14,6 +14,9 @@
 //! - A burst (for the Sonos snapshot) ends after [`BURST_GAP`] without a press,
 //!   so a held key, with its 500 ms repeat delay, stays one burst.
 //! - A failure abandons the presses not yet sent.
+//! - The tray menu's slider (SPEC §6) is a press to a value
+//!   ([`VolumeMachine::press_to`]): it goes through the same debounce and
+//!   OSD, and its value stays the target whatever a read brings meanwhile.
 
 use std::time::{Duration, Instant};
 
@@ -75,6 +78,15 @@ pub enum Effect {
     ArmTimer(Instant),
 }
 
+/// One unsent press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Press {
+    /// Volume ±: `+step` or `−step`.
+    By(i32),
+    /// The menu's slider: this value.
+    To(u8),
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Known {
     value: u8,
@@ -89,8 +101,9 @@ pub struct VolumeMachine {
     known: Option<Known>,
     /// Absolute mode: the last successful write is authoritative until then.
     authority_until: Option<Instant>,
-    /// Unsent presses, in order. Their sum is the spec's `pending_delta`.
-    presses: Vec<i32>,
+    /// Unsent presses, in order. The sum of Volume ± presses is the spec's
+    /// `pending_delta`.
+    presses: Vec<Press>,
     first_unsent_at: Option<Instant>,
     last_press_at: Option<Instant>,
     reading: bool,
@@ -148,6 +161,37 @@ impl VolumeMachine {
 
     /// A Volume + or Volume − press: `delta` is `+step` or `−step`.
     pub fn press(&mut self, now: Instant, delta: i32) -> Vec<Effect> {
+        self.push(now, Press::By(delta))
+    }
+
+    /// The menu's slider moved to `value` (0–100): like a press, to a value.
+    pub fn press_to(&mut self, now: Instant, value: u8) -> Vec<Effect> {
+        self.push(now, Press::To(value.min(100)))
+    }
+
+    /// The volume is `volume` now, as Tinydial set it outside the presses
+    /// (mute, SPEC §4 *Couper le son*), or as presses should start from it
+    /// (the volume before a mute). Known and fresh, and in absolute mode
+    /// authoritative as after a write. Ignored unless idle: the machine's own
+    /// calls in flight are more accurate.
+    pub fn assume(&mut self, now: Instant, volume: u8) {
+        if !self.is_idle() {
+            return;
+        }
+        self.known = Some(Known { value: volume.min(100), at: now });
+        self.authority_until = match self.mode {
+            VolumeMode::Absolute => Some(now + AUTHORITY_WINDOW),
+            VolumeMode::Relative => None,
+        };
+    }
+
+    /// The next send snapshots again, as at the start of a burst: after a
+    /// Sonos group was muted, so that it is unmuted first (`executor.rs`).
+    pub fn restart_burst(&mut self) {
+        self.snapshot_due = true;
+    }
+
+    fn push(&mut self, now: Instant, press: Press) -> Vec<Effect> {
         let new_burst = self
             .last_press_at
             .is_none_or(|t| now.saturating_duration_since(t) > BURST_GAP);
@@ -158,7 +202,7 @@ impl VolumeMachine {
         if self.presses.is_empty() {
             self.first_unsent_at = Some(now);
         }
-        self.presses.push(delta);
+        self.presses.push(press);
 
         let mut fx = Vec::new();
         match self.base() {
@@ -349,10 +393,11 @@ impl VolumeMachine {
 }
 
 /// Applies the presses one by one, each clamped to 0–100.
-fn walk(base: u8, presses: &[i32]) -> u8 {
-    let end = presses
-        .iter()
-        .fold(i32::from(base.min(100)), |v, d| v.saturating_add(*d).clamp(0, 100));
+fn walk(base: u8, presses: &[Press]) -> u8 {
+    let end = presses.iter().fold(i32::from(base.min(100)), |v, press| match press {
+        Press::By(delta) => v.saturating_add(*delta).clamp(0, 100),
+        Press::To(value) => i32::from((*value).min(100)),
+    });
     end as u8
 }
 
@@ -903,12 +948,76 @@ mod tests {
         assert_eq!(m.known_volume(), Some(40));
     }
 
+    // ---- Slider and mute (G1) ----
+
+    #[test]
+    fn slider_goes_to_its_value_through_the_debounce() {
+        let t0 = Instant::now();
+        let mut m = known_at(VolumeMode::Absolute, t0, 40);
+        assert_eq!(m.press_to(t0, 52), [ShowVolume(52), ArmTimer(t0 + DEBOUNCE)]);
+        assert_eq!(m.press_to(t0 + ms(40), 60), [ShowVolume(60), ArmTimer(t0 + ms(40) + DEBOUNCE)]);
+        assert_eq!(writes(&m.tick(t0 + ms(190))), [VolumeWrite::Absolute(60)]);
+
+        // Sonos: the slider's value becomes a relative step.
+        let mut m = known_at(VolumeMode::Relative, t0, 40);
+        m.press_to(t0, 25);
+        assert_eq!(writes(&m.tick(t0 + ms(150))), [VolumeWrite::Relative { snapshot: true, delta: -15 }]);
+    }
+
+    #[test]
+    fn slider_value_holds_against_a_late_read() {
+        let t0 = Instant::now();
+        let mut m = known_at(VolumeMode::Absolute, t0, 40);
+        // Stale: the press reads again; the read brings 70 (changed elsewhere).
+        assert_eq!(m.press_to(t0 + ms(3000), 55), [ShowVolume(55), Read]);
+        assert_eq!(m.read_ok(t0 + ms(3020), 70), [ArmTimer(t0 + ms(3000) + DEBOUNCE)]);
+        assert_eq!(writes(&m.tick(t0 + ms(3150))), [VolumeWrite::Absolute(55)]);
+    }
+
+    #[test]
+    fn assumed_volume_is_known_and_authoritative() {
+        let t0 = Instant::now();
+        let mut m = known_at(VolumeMode::Absolute, t0, 45);
+        m.assume(t0 + ms(100), 0);
+        assert_eq!(m.known_volume(), Some(0));
+        assert!(!m.poll(t0 + ms(1000), 45), "a poll right after the mute is older than it");
+        // Volume ± from the volume before the mute: 45 + 5.
+        m.assume(t0 + ms(5000), 45);
+        assert_eq!(m.press(t0 + ms(5000), STEP), [ShowVolume(50), ArmTimer(t0 + ms(5000) + DEBOUNCE)]);
+        assert_eq!(writes(&m.tick(t0 + ms(5150))), [VolumeWrite::Absolute(50)]);
+    }
+
+    #[test]
+    fn assume_waits_for_the_machine_to_be_idle() {
+        let t0 = Instant::now();
+        let mut m = known_at(VolumeMode::Absolute, t0, 45);
+        m.press(t0, STEP);
+        m.assume(t0 + ms(10), 0);
+        assert_eq!(writes(&m.tick(t0 + ms(150))), [VolumeWrite::Absolute(50)], "the press keeps its base");
+    }
+
+    #[test]
+    fn restart_burst_snapshots_again() {
+        let t0 = Instant::now();
+        let mut m = known_at(VolumeMode::Relative, t0, 40);
+        m.press(t0, STEP);
+        m.tick(t0 + ms(150));
+        m.write_ok(t0 + ms(170), Some(45));
+        // Muted in the middle of the burst: the next send unmutes first.
+        m.restart_burst();
+        m.press(t0 + ms(500), STEP);
+        assert_eq!(writes(&m.tick(t0 + ms(650))), [VolumeWrite::Relative { snapshot: true, delta: 5 }]);
+    }
+
     #[test]
     fn walk_clamps_each_step() {
+        use Press::*;
         assert_eq!(walk(50, &[]), 50);
-        assert_eq!(walk(50, &[5, 5]), 60);
-        assert_eq!(walk(2, &[-5, 5]), 5);
-        assert_eq!(walk(100, &[50, -10]), 90);
-        assert_eq!(walk(0, &[i32::MIN, i32::MAX]), 100);
+        assert_eq!(walk(50, &[By(5), By(5)]), 60);
+        assert_eq!(walk(2, &[By(-5), By(5)]), 5);
+        assert_eq!(walk(100, &[By(50), By(-10)]), 90);
+        assert_eq!(walk(0, &[By(i32::MIN), By(i32::MAX)]), 100);
+        assert_eq!(walk(40, &[By(5), To(20), By(5)]), 25);
+        assert_eq!(walk(40, &[To(200)]), 100);
     }
 }

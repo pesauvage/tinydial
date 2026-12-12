@@ -81,6 +81,12 @@ pub enum OsdIcon {
     Pause,
     Next,
     Previous,
+    /// « Son coupé » (G1).
+    Muted,
+    /// « Aléatoire : oui / non » (G1).
+    Shuffle,
+    /// « Répétition : oui / non » (G1).
+    Repeat,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

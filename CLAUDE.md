@@ -12,7 +12,8 @@ n'existe pas.
 
 ## Règles
 - **On échange en français** avec l'utilisateur. Code, commentaires et messages de
-  commit en anglais ; `SPEC.md` et README en français.
+  commit en anglais ; `SPEC.md` en français ; README en anglais (choix de
+  l'utilisateur en F1).
 - **`SPEC.md` est la source de vérité.** Le §9 découpe le travail en jalons et tâches,
   chacune avec un critère « terminé » et un statut (⏳ / 🔄 / ✅). Chaque décision
   produit, chaque résultat de test et chaque changement de statut va dans la spec, dans
@@ -32,24 +33,25 @@ n'existe pas.
   (touche Volume + maintenue simulée), `--osd-preview [LARGEUR VITESSE]` (l'aperçu
   des curseurs des Réglages, ou un balayage des deux) et `--osd-remote FICHIER`
   (macOS : la bulle pilotée par des commandes écrites dans le fichier, pour les
-  captures ; liste dans `dev.rs`). `TINYDIAL_OSD_NO_GLASS=1` force le fond de macOS 13 à
-  15.
+  captures ; liste dans `dev.rs`).
 - Outil du tray : `cargo run -- --tray-remote FICHIER` (macOS) : le menu et l'icône dans
-  des états simulés (`view noplayer`, `volume 30`, `error …`, `osd off`), `locate`
-  (position de l'icône) et `open SECONDES`, qui ouvre le menu et donne son cadre pour
-  `screencapture -R`. **Un menu ouvert prend la souris et le clavier** : prévenir
+  des états simulés (`view noplayer`, `view connect`, `volume 30`, `error …`, `osd off`),
+  `drift mute` (inverse une coche dans AppKit seulement), `locate` (position de l'icône,
+  et son image dans `FICHIER.png` : le gestionnaire de barre des menus de l'utilisateur
+  la cache à `screencapture`) et `open SECONDES`, qui ouvre le menu et donne son cadre
+  pour `screencapture -R`. **Un menu ouvert prend la souris et le clavier** : prévenir
   l'utilisateur et attendre son accord avant tout `open`.
 - Langue : Tinydial suit celle du système (§1 *Langues*). Pour le voir en anglais, ajouter
   `-AppleLanguages '(en)'` après les arguments (Tinydial seul, rien ne change dans
   le système). Tout texte visible va dans la table de `messages.rs`, en français et en
   anglais.
 - Backends sans lancer Tauri : `cargo run -- --sonos-cli discover state vol +5 vol -5`
-  et `cargo run -- --spotify-cli state vol +5 vol -5 playpause next prev` (macOS et
-  Windows).
+  (aussi `mute`, `modes`, `shuffle`, `repeat`) et `cargo run -- --spotify-cli state vol
+  +5 vol -5 playpause next prev` (macOS et Windows ; aussi `shuffle|repeat [on|off]`).
 - Chaîne complète sans clavier (vrai app, vrais lecteurs) :
   `cargo run -- --dev-actions "vol+ vol- playpause playpause next prev"` : les actions
   partent après la découverte ; `vol+*N` simule une touche maintenue, `wait:MS` une
-  pause. Avec
+  pause ; aussi `mute`, `shuffle`, `repeat` et `slider:N` (le curseur du menu). Avec
   `RUST_LOG=tinydial=debug`, le log donne la règle de cible, les latences et chaque bulle.
 
 ## Windows depuis le Mac

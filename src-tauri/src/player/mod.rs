@@ -69,6 +69,8 @@ use executor::{Command, Done, PlayerExecutor};
 /// What the controller's channel carries.
 enum Msg {
     Action(Action),
+    /// The menu's volume slider.
+    SetVolume(u8),
     Done(Done),
     MenuOpened,
     System(SystemEvent),
@@ -88,6 +90,11 @@ impl Player {
         if self.tx.send(Msg::Action(action)).is_err() {
             error!("the player controller is gone, {action} dropped");
         }
+    }
+
+    /// The tray menu's volume slider moved to `value` (SPEC §6).
+    pub fn set_volume(&self, value: u8) {
+        let _ = self.tx.send(Msg::SetVolume(value));
     }
 
     /// The tray menu is opening: refresh what it shows.
@@ -156,6 +163,7 @@ fn run<P: Port>(mut controller: Controller<P>, inbox: Receiver<Msg>) {
         };
         match msg {
             Ok(Msg::Action(action)) => controller.on_action(action, Instant::now()),
+            Ok(Msg::SetVolume(value)) => controller.on_set_volume(value, Instant::now()),
             Ok(Msg::Done(done)) => controller.on_done(done, Instant::now()),
             Ok(Msg::MenuOpened) => controller.on_menu_opened(Instant::now()),
             Ok(Msg::System(event)) => controller.on_system(event, Instant::now()),

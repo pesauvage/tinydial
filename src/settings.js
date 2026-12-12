@@ -13,12 +13,16 @@ const TABS = [
   { id: "shortcuts", icon: "i-shortcuts", text: "SettingsTabShortcuts" },
   { id: "general", icon: "i-general", text: "SettingsTabGeneral" },
 ];
+// The Shortcuts tab's rows, in the order of SPEC §7 (G1).
 const ACTIONS = [
   ["volume_up", "SettingsVolumeUp"],
   ["volume_down", "SettingsVolumeDown"],
+  ["mute", "SettingsMute"],
   ["play_pause", "SettingsPlayPause"],
   ["next_track", "Next"],
   ["prev_track", "Previous"],
+  ["shuffle", "Shuffle"],
+  ["repeat", "Repeat"],
 ];
 const MODIFIER_CODES = new Set([
   "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight",

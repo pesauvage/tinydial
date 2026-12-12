@@ -3,6 +3,7 @@ name = "tinydial"
 version = "0.1.0"
 description = "Tinydial: the music under your keyboard shortcuts (volume, playback)"
 edition = "2021"
+license = "GPL-3.0-or-later"
 publish = false
 
 [build-dependencies]

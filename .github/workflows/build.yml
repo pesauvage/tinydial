@@ -16,10 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Apple silicon only (SPEC §1): Tinydial_<version>_aarch64.dmg.
           - os: macos-latest
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            args: --target universal-apple-darwin
-            bundle: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            rust_targets: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+            bundle: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           - os: windows-latest
             rust_targets: ""
             args: ""

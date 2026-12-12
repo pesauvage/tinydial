@@ -1,18 +1,19 @@
 //! The tray menu on neither macOS nor Windows (out of scope, SPEC §1, but
 //! kept compiling): Tauri's menu, with the same lines as on macOS but
 //! without icons, the artist on the title's line, and the shortcuts as menu
-//! accelerators. The icon stays the fixed knob.
+//! accelerators. The icon stays the fixed knob. No volume slider: a native
+//! menu cannot hold one (SPEC §6); Mute, Shuffle and Repeat are check lines.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButtonState, TrayIconEvent};
 use tauri::Wry;
 use tauri_plugin_global_shortcut::{Modifiers, Shortcut};
 use tracing::warn;
 
-use super::{updates_text, IconChoice, MenuSpec, PlayPauseLine, TrayEvent};
+use super::{IconChoice, MenuSpec, PlayPauseLine, TrayEvent};
 use crate::messages::Text;
 use crate::shortcuts::Action;
 
@@ -21,9 +22,12 @@ struct Tray {
     error: MenuItem<Wry>,
     track: MenuItem<Wry>,
     player: MenuItem<Wry>,
+    mute: CheckMenuItem<Wry>,
     previous: MenuItem<Wry>,
     play_pause: MenuItem<Wry>,
     next: MenuItem<Wry>,
+    shuffle: CheckMenuItem<Wry>,
+    repeat: CheckMenuItem<Wry>,
     error_shown: bool,
     track_shown: bool,
     shown: Option<MenuSpec>,
@@ -34,7 +38,7 @@ thread_local! {
     static PENDING: RefCell<(Option<MenuSpec>, Option<Vec<(Action, Shortcut)>>)> = const { RefCell::new((None, None)) };
 }
 
-pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn(TrayEvent) + Send>) -> tauri::Result<()> {
+pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + Send>) -> tauri::Result<()> {
     let app = tray.app_handle();
     let item = |id: &str, text: &str, enabled: bool| MenuItem::with_id(app, id, text, enabled, None::<&str>);
     let error = item("error", "", false)?;
@@ -43,18 +47,26 @@ pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn
     let previous = item("previous", Text::Previous.get(), false)?;
     let play_pause = item("play_pause", Text::Play.get(), false)?;
     let next = item("next", Text::Next.get(), false)?;
+    let check = |id: &str, text: &str| CheckMenuItem::with_id(app, id, text, false, false, None::<&str>);
+    let mute = check("mute", Text::MenuMute.get())?;
+    let shuffle = check("shuffle", Text::Shuffle.get())?;
+    let repeat = check("repeat", Text::Repeat.get())?;
     let settings = item("settings", Text::Settings.get(), true)?;
     let log = item("open_log", Text::OpenLog.get(), true)?;
-    let updates = item("updates", &updates_text(version), true)?;
+    let updates = item("updates", Text::Updates.get(), true)?;
     let quit = item("quit", Text::Quit.get(), true)?;
     let menu = Menu::with_items(
         app,
         &[
             &player,
+            &mute,
             &PredefinedMenuItem::separator(app)?,
             &previous,
             &play_pause,
             &next,
+            &PredefinedMenuItem::separator(app)?,
+            &shuffle,
+            &repeat,
             &PredefinedMenuItem::separator(app)?,
             &settings,
             &log,
@@ -72,6 +84,16 @@ pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn
             "previous" => TrayEvent::Command(Action::PrevTrack),
             "play_pause" => TrayEvent::Command(Action::PlayPause),
             "next" => TrayEvent::Command(Action::NextTrack),
+            "mute" | "shuffle" | "repeat" => {
+                // Windows checks the line at the click: the player's answer
+                // decides, the line shows the state known until then.
+                restore_checks();
+                match event.id().as_ref() {
+                    "mute" => TrayEvent::Command(Action::Mute),
+                    "shuffle" => TrayEvent::Command(Action::Shuffle),
+                    _ => TrayEvent::Command(Action::Repeat),
+                }
+            }
             "settings" => TrayEvent::Settings,
             "open_log" => TrayEvent::OpenLog,
             "updates" => TrayEvent::Updates,
@@ -93,9 +115,12 @@ pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn
             error,
             track,
             player,
+            mute,
             previous,
             play_pause,
             next,
+            shuffle,
+            repeat,
             error_shown: false,
             track_shown: false,
             shown: None,
@@ -127,15 +152,38 @@ pub fn apply(spec: MenuSpec, _icon: IconChoice) {
     });
 }
 
+/// Sets the check lines back to the state shown. On the main thread.
+fn restore_checks() {
+    TRAY.with(|t| {
+        if let Some(tray) = t.borrow().as_ref() {
+            let shown = tray.shown.as_ref();
+            for (item, checked) in [
+                (&tray.mute, shown.is_some_and(|s| s.muted)),
+                (&tray.shuffle, shown.is_some_and(|s| s.shuffle)),
+                (&tray.repeat, shown.is_some_and(|s| s.repeat)),
+            ] {
+                if let Err(e) = item.set_checked(checked) {
+                    warn!("tray menu: cannot set a check line: {e}");
+                }
+            }
+        }
+    });
+}
+
 /// Shows the shortcuts as accelerators. On the main thread.
 pub fn set_shortcuts(shortcuts: Vec<(Action, Shortcut)>) {
     TRAY.with(|t| match t.borrow().as_ref() {
         Some(tray) => {
+            let text = |action| shortcuts.iter().find(|(a, _)| *a == action).map(|(_, s)| accelerator(s));
             for (action, item) in
                 [(Action::PrevTrack, &tray.previous), (Action::PlayPause, &tray.play_pause), (Action::NextTrack, &tray.next)]
             {
-                let text = shortcuts.iter().find(|(a, _)| *a == action).map(|(_, s)| accelerator(s));
-                if let Err(e) = item.set_accelerator(text.as_deref()) {
+                if let Err(e) = item.set_accelerator(text(action).as_deref()) {
+                    warn!("tray menu: cannot show the shortcut of {action}: {e}");
+                }
+            }
+            for (action, item) in [(Action::Mute, &tray.mute), (Action::Shuffle, &tray.shuffle), (Action::Repeat, &tray.repeat)] {
+                if let Err(e) = item.set_accelerator(text(action).as_deref()) {
                     warn!("tray menu: cannot show the shortcut of {action}: {e}");
                 }
             }
@@ -198,6 +246,15 @@ impl Tray {
             None => {}
         }
         self.player.set_text(&spec.player)?;
+        // A click checks the line itself: always set it back to the state.
+        for (item, enabled, checked) in [
+            (&self.mute, spec.mute_enabled, spec.muted),
+            (&self.shuffle, spec.shuffle_enabled, spec.shuffle),
+            (&self.repeat, spec.repeat_enabled, spec.repeat),
+        ] {
+            item.set_enabled(enabled)?;
+            item.set_checked(checked)?;
+        }
         self.previous.set_enabled(spec.previous_enabled)?;
         self.next.set_enabled(spec.next_enabled)?;
         self.play_pause.set_enabled(spec.play_pause_enabled)?;

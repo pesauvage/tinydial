@@ -219,6 +219,9 @@ pub fn action_name(action: Action) -> Text {
         Action::PlayPause => Text::SettingsPlayPause,
         Action::NextTrack => Text::Next,
         Action::PrevTrack => Text::Previous,
+        Action::Mute => Text::SettingsMute,
+        Action::Shuffle => Text::Shuffle,
+        Action::Repeat => Text::Repeat,
     }
 }
 

@@ -5,6 +5,9 @@ Usage :
   python3 spike/spotify_mac.py state
   python3 spike/spotify_mac.py vol +5|-5
   python3 spike/spotify_mac.py playpause|next|prev|seek0
+  python3 spike/spotify_mac.py extras              shuffle, repeat, starred (G1)
+  python3 spike/spotify_mac.py shuffle|repeat true|false
+  python3 spike/spotify_mac.py star                essaie d'écrire starred (lecture seule ?)
 
 N'envoie rien si Spotify n'est pas lancé : `tell application "Spotify"` le lancerait.
 La première commande déclenche la permission macOS « Automatisation ».
@@ -73,6 +76,33 @@ def volume(delta):
           f"{'OK' if code == 0 else out} en {ms:.0f} ms · relu : {after} %")
 
 
+EXTRAS = {
+    "shuffling": 'tell application "Spotify" to get shuffling',
+    "repeating": 'tell application "Spotify" to get repeating',
+    "shuffling enabled": 'tell application "Spotify" to get shuffling enabled',
+    "repeating enabled": 'tell application "Spotify" to get repeating enabled',
+    "starred": 'tell application "Spotify" to get starred of current track',
+    "sound volume": 'tell application "Spotify" to get sound volume',
+    "player state": 'tell application "Spotify" to get player state as string',
+    "track": 'tell application "Spotify" to get (name of current track) & " · " & (id of current track)',
+}
+
+
+def extras():
+    for name, script in EXTRAS.items():
+        code, out, ms = osa(script)
+        print(f"  {name:18} : {out if code == 0 else 'ERREUR ' + out} ({ms:.0f} ms)")
+
+
+def set_flag(prop, value):
+    _, before, _ = osa(f'tell application "Spotify" to get {prop}')
+    code, out, ms = osa(f'tell application "Spotify" to set {prop} to {value}')
+    time.sleep(0.3)
+    _, after, _ = osa(f'tell application "Spotify" to get {prop}')
+    print(f"  set {prop} {before} → {value} : {'OK' if code == 0 else out} en {ms:.0f} ms"
+          f" · relu après 0,3 s : {after}")
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -83,6 +113,13 @@ def main():
         state()
     elif cmd == "vol":
         volume(int(sys.argv[2]))
+    elif cmd == "extras":
+        extras()
+    elif cmd in ("shuffle", "repeat"):
+        set_flag({"shuffle": "shuffling", "repeat": "repeating"}[cmd], sys.argv[2])
+    elif cmd == "star":
+        code, out, ms = osa('tell application "Spotify" to set starred of current track to true')
+        print(f"  set starred : {'OK' if code == 0 else out} en {ms:.0f} ms")
     elif cmd in COMMANDS:
         code, out, ms = osa(COMMANDS[cmd])
         print(f"  {cmd} : {'OK' if code == 0 else out} en {ms:.0f} ms")

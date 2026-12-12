@@ -107,6 +107,10 @@ pub struct Shortcuts {
     pub play_pause: String,
     pub next_track: String,
     pub prev_track: String,
+    /// G1 actions: no default shortcut (SPEC §7).
+    pub mute: String,
+    pub shuffle: String,
+    pub repeat: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +140,9 @@ impl Shortcuts {
             play_pause: combo("Space"),
             next_track: combo("Right"),
             prev_track: combo("Left"),
+            mute: String::new(),
+            shuffle: String::new(),
+            repeat: String::new(),
         }
     }
 }
@@ -510,6 +517,7 @@ mod tests {
         assert_eq!(mac.play_pause, "Ctrl+Alt+Cmd+Space");
         assert_eq!(mac.next_track, "Ctrl+Alt+Cmd+Right");
         assert_eq!(mac.prev_track, "Ctrl+Alt+Cmd+Left");
+        assert_eq!((mac.mute.as_str(), mac.shuffle.as_str(), mac.repeat.as_str()), ("", "", ""));
 
         let windows = Shortcuts::defaults_for(Platform::Windows);
         assert_eq!(windows.volume_up, "Ctrl+Alt+Shift+Up");
@@ -517,6 +525,7 @@ mod tests {
         assert_eq!(windows.play_pause, "Ctrl+Alt+Shift+Space");
         assert_eq!(windows.next_track, "Ctrl+Alt+Shift+Right");
         assert_eq!(windows.prev_track, "Ctrl+Alt+Shift+Left");
+        assert_eq!((windows.mute.as_str(), windows.shuffle.as_str(), windows.repeat.as_str()), ("", "", ""));
 
         let expected = if cfg!(windows) { Platform::Windows } else { Platform::MacOs };
         assert_eq!(Platform::CURRENT, expected);
@@ -700,6 +709,7 @@ mod tests {
             },
             shortcuts: Shortcuts {
                 volume_up: String::new(),
+                mute: "Ctrl+Alt+Shift+M".into(),
                 ..Shortcuts::defaults_for(Platform::Windows)
             },
             ..Config::default()
