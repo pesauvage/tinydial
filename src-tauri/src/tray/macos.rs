@@ -9,7 +9,7 @@
 //!
 //! macOS 27 hides the images of menu lines by default
 //! (`NSMenuItem.preferredImageVisibility`): Tinydial follows it (choice of the
-//! user, D2), except for the orange alert icons, forced visible. macOS 26
+//! user, D2); the orange alert icons, drawn by Tinydial, always show. macOS 26
 //! shows them, and has no such property ([`has_image_visibility`]).
 //!
 //! The volume slider (G1) is a line with a view of ours: a small speaker, an
@@ -19,22 +19,27 @@
 //! Title, artist and player are lines with views of ours too ([`InfoLine`],
 //! G1): they take the menu's width and cut their text with « … », so that a
 //! long title does not widen the menu (choice of the user). The menu's width
-//! comes from the other lines and the shortcuts' column.
+//! comes from the other lines and the shortcuts' column. So do the alert
+//! lines ([`AlertLine`], D6): an error or a missing permission, with the
+//! orange icon, on up to 3 lines, clickable; as ordinary lines, they widened
+//! the menu by their text, their image column and the shortcuts' column.
 
 use std::cell::RefCell;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAccessibility, NSAutoresizingMaskOptions, NSBitmapImageRep, NSColor, NSCompositingOperation,
-    NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSGraphicsContext, NSImage,
-    NSFont, NSImageCacheMode, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMenu, NSMenuDelegate,
-    NSMenuItem, NSRectFillUsingOperation, NSSlider, NSStatusItem, NSTextField, NSView,
+    NSAccessibility, NSAccessibilityButtonRole, NSAttributedStringNSExtendedStringDrawing, NSAutoresizingMaskOptions,
+    NSBezierPath, NSBitmapImageRep, NSColor, NSCompositingOperation, NSControlStateValueOff, NSControlStateValueOn,
+    NSEvent, NSEventModifierFlags, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext,
+    NSImage, NSImageCacheMode, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMenu, NSMenuDelegate,
+    NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSRectFillUsingOperation, NSSlider,
+    NSStatusItem, NSStringDrawingOptions, NSTextField, NSView,
 };
 use objc2_core_graphics::{CGBlendMode, CGContext};
-use objc2_foundation::{ns_string, NSArray, NSData, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{ns_string, NSArray, NSAttributedString, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use tauri_plugin_global_shortcut::Shortcut;
 use tracing::{debug, warn};
 
@@ -193,10 +198,10 @@ impl Handler {
 
 /// The menu's lines that change.
 struct Items {
-    error: Retained<NSMenuItem>,
-    automation: Retained<NSMenuItem>,
-    local_network: Retained<NSMenuItem>,
-    media_keys: Retained<NSMenuItem>,
+    error: AlertLine,
+    automation: AlertLine,
+    local_network: AlertLine,
+    media_keys: AlertLine,
     track: InfoLine,
     player: InfoLine,
     volume: VolumeLine,
@@ -414,13 +419,6 @@ fn has_image_visibility(item: &NSMenuItem) -> bool {
     unsafe { msg_send![item, respondsToSelector: sel!(setPreferredImageVisibility:)] }
 }
 
-/// macOS 27: force an image visible (`NSMenuItemImageVisibilityVisible`).
-fn force_image_visible(item: &NSMenuItem) {
-    if has_image_visibility(item) {
-        let _: () = unsafe { msg_send![item, setPreferredImageVisibility: 1isize] };
-    }
-}
-
 /// The orange alert symbol (SPEC §6: « une icône d'alerte orange »).
 fn alert_image() -> Option<Retained<NSImage>> {
     let image = symbol("exclamationmark.triangle.fill")?;
@@ -442,13 +440,208 @@ fn new_item(mtm: MainThreadMarker, title: &str, image: &str, tag: Option<(isize,
     item
 }
 
-fn alert_item(mtm: MainThreadMarker, title: &str, tag: Option<(isize, &Handler)>) -> Retained<NSMenuItem> {
-    let item = new_item(mtm, title, "exclamationmark.triangle.fill", tag);
-    item.setImage(alert_image().as_deref());
-    force_image_visible(&item);
+/// The most lines an alert line shows; the last one ends with « … » beyond.
+const ALERT_MAX_LINES: f64 = 3.0;
+/// Without the image column (macOS 27): the icon in the column of check
+/// marks while the menu shows it, the text where the menu's titles start;
+/// else the icon there and the text this much further.
+const ALERT_TEXT_AFTER_ICON: f64 = 20.0;
+const ALERT_ICON_SIZE: f64 = 14.0;
+const ALERT_ICON_GAP: f64 = 2.0;
+/// The padding of an AppKit label, which the other lines' text has.
+const ALERT_TEXT_PADDING: f64 = 2.0;
+/// The highlight of a line under the mouse, as the menu's own: inset from
+/// the view's sides, and its corners.
+const ALERT_HIGHLIGHT_INSET: f64 = 5.0;
+const ALERT_HIGHLIGHT_RADIUS: f64 = 5.0;
+/// Above and below the text, and the height of one line: as the menu's own
+/// clickable lines (measured on macOS 27: 24 pt, its highlight too).
+const ALERT_VERTICAL_PADDING: f64 = 4.0;
+const ALERT_MIN_HEIGHT: f64 = 24.0;
+
+pub struct AlertIvars {
+    text: RefCell<String>,
+    clickable: std::cell::Cell<bool>,
+    /// Where the icon and the text start.
+    icon_x: std::cell::Cell<f64>,
+    text_x: std::cell::Cell<f64>,
+    icon: Option<Retained<NSImage>>,
+}
+
+define_class!(
+    /// The view of an alert line, drawn by Tinydial (D6): the orange icon,
+    /// the text wrapped to the menu's width, and the menu's highlight under
+    /// the mouse. A click sends the line's action, as a menu line does.
+    #[unsafe(super(NSView))]
+    #[name = "TinydialTrayAlertView"]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = AlertIvars]
+    pub struct AlertView;
+
+    impl AlertView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let ivars = self.ivars();
+            let bounds = self.bounds();
+            let highlighted = ivars.clickable.get() && self.enclosingMenuItem().is_some_and(|item| item.isHighlighted());
+            if highlighted {
+                let rect = NSRect::new(
+                    NSPoint::new(ALERT_HIGHLIGHT_INSET, 0.0),
+                    NSSize::new((bounds.size.width - 2.0 * ALERT_HIGHLIGHT_INSET).max(0.0), bounds.size.height),
+                );
+                NSColor::controlAccentColor().setFill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, ALERT_HIGHLIGHT_RADIUS, ALERT_HIGHLIGHT_RADIUS)
+                    .fill();
+            }
+            if let Some(icon) = &ivars.icon {
+                let line = alert_line_height().max(ALERT_MIN_HEIGHT - 2.0 * ALERT_VERTICAL_PADDING);
+                let y = ALERT_VERTICAL_PADDING + ((line - ALERT_ICON_SIZE) / 2.0).round();
+                let rect = NSRect::new(NSPoint::new(ivars.icon_x.get(), y), NSSize::new(ALERT_ICON_SIZE, ALERT_ICON_SIZE));
+                // SAFETY: no hints are passed.
+                unsafe {
+                    icon.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
+                        rect,
+                        NSRect::ZERO,
+                        NSCompositingOperation::SourceOver,
+                        1.0,
+                        true,
+                        None,
+                    );
+                }
+            }
+            let color = if highlighted {
+                NSColor::selectedMenuItemTextColor()
+            } else if ivars.clickable.get() {
+                NSColor::labelColor()
+            } else {
+                NSColor::tertiaryLabelColor()
+            };
+            let text_x = ivars.text_x.get();
+            let width = (bounds.size.width - text_x - INFO_RIGHT).max(0.0);
+            let rect = NSRect::new(
+                NSPoint::new(text_x, ALERT_VERTICAL_PADDING),
+                NSSize::new(width, bounds.size.height - 2.0 * ALERT_VERTICAL_PADDING),
+            );
+            alert_text(&ivars.text.borrow(), &color).drawWithRect_options_context(rect, alert_drawing(), None);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _event: &NSEvent) {
+            if !self.ivars().clickable.get() {
+                return;
+            }
+            let Some(item) = self.enclosingMenuItem() else { return };
+            // SAFETY: the menu is read on the main thread, where it lives.
+            let Some(menu) = (unsafe { item.menu() }) else { return };
+            menu.cancelTracking();
+            menu.performActionForItemAtIndex(menu.indexOfItem(&item));
+        }
+    }
+);
+
+fn alert_drawing() -> NSStringDrawingOptions {
+    NSStringDrawingOptions::UsesLineFragmentOrigin | NSStringDrawingOptions::TruncatesLastVisibleLine
+}
+
+/// `text` in the menu's font and `color`, wrapped by words.
+fn alert_text(text: &str, color: &NSColor) -> Retained<NSAttributedString> {
+    let style = NSMutableParagraphStyle::new();
+    style.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    let font = NSFont::menuFontOfSize(0.0);
+    let keys: [&NSString; 3] = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName] };
+    let values: [&AnyObject; 3] = [font.as_ref(), color.as_ref(), style.as_ref()];
+    let attributes = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
+    unsafe {
+        NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(text), Some(&attributes))
+    }
+}
+
+/// One line of the menu's font.
+fn alert_line_height() -> f64 {
+    alert_text("A", &NSColor::labelColor())
+        .boundingRectWithSize_options_context(NSSize::new(1000.0, 1000.0), alert_drawing(), None)
+        .size
+        .height
+        .ceil()
+}
+
+/// An alert line above the header (SPEC §6): the last error, or a missing
+/// permission (clickable). Its view takes the menu's width, as [`InfoLine`],
+/// and wraps its text on up to [`ALERT_MAX_LINES`] lines.
+struct AlertLine {
+    item: Retained<NSMenuItem>,
+    view: Retained<AlertView>,
+    images_shown: bool,
+    /// The text, the menu's width and the column of check marks, last laid out.
+    laid_out: RefCell<Option<(String, f64, bool)>>,
+}
+
+fn alert_line(mtm: MainThreadMarker, title: &str, tag: Option<(isize, &Handler)>, images_shown: bool) -> AlertLine {
+    let ivars = AlertIvars {
+        text: RefCell::new(title.to_owned()),
+        clickable: std::cell::Cell::new(tag.is_some()),
+        icon_x: std::cell::Cell::new(0.0),
+        text_x: std::cell::Cell::new(0.0),
+        icon: alert_image(),
+    };
+    let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(INFO_MIN_WIDTH, INFO_TITLE_HEIGHT));
+    let view: Retained<AlertView> = unsafe { msg_send![super(mtm.alloc::<AlertView>().set_ivars(ivars)), initWithFrame: frame] };
+    view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    view.setAccessibilityElement(true);
+    if tag.is_some() {
+        view.setAccessibilityRole(Some(unsafe { NSAccessibilityButtonRole }));
+    }
+    view.setAccessibilityLabel(Some(&NSString::from_str(title)));
+    // No title nor image: with a view, AppKit still sizes the menu by them.
+    let item = new_item(mtm, "", "", tag);
+    item.setImage(None);
+    item.setView(Some(&view));
     item.setEnabled(tag.is_some());
     item.setHidden(true);
-    item
+    AlertLine { item, view, images_shown, laid_out: RefCell::new(None) }
+}
+
+impl AlertLine {
+    /// Shows `text`, wrapped to `menu_width` (the menu's width without the
+    /// alert lines). `state_column`: as [`InfoLine::set`].
+    fn set(&self, text: &str, menu_width: f64, state_column: bool) {
+        let key = (text.to_owned(), menu_width, state_column);
+        if self.laid_out.borrow().as_ref() == Some(&key) {
+            return;
+        }
+        *self.laid_out.borrow_mut() = Some(key);
+        let ivars = self.view.ivars();
+        let column = if state_column { 0.0 } else { INFO_STATE_COLUMN };
+        let (icon_x, text_x) = if self.images_shown {
+            (INFO_IMAGE_X - column, INFO_TEXT_X_WITH_IMAGE - column)
+        } else if state_column {
+            (INFO_TEXT_X - ALERT_ICON_GAP - ALERT_ICON_SIZE, INFO_TEXT_X)
+        } else {
+            (INFO_TEXT_X - column, INFO_TEXT_X - column + ALERT_TEXT_AFTER_ICON)
+        };
+        let text_x = text_x + ALERT_TEXT_PADDING;
+        ivars.icon_x.set(icon_x);
+        ivars.text_x.set(text_x);
+        *ivars.text.borrow_mut() = text.to_owned();
+        self.view.setAccessibilityLabel(Some(&NSString::from_str(text)));
+        // The menu lays the view out a little narrower than itself.
+        let width = (menu_width - INFO_WHOLE_SLACK - text_x - INFO_RIGHT).max(40.0);
+        let line = alert_line_height();
+        let text_height = alert_text(text, &NSColor::labelColor())
+            .boundingRectWithSize_options_context(NSSize::new(width, 10_000.0), alert_drawing(), None)
+            .size
+            .height
+            .ceil()
+            .clamp(line, line * ALERT_MAX_LINES);
+        let height = (text_height + 2.0 * ALERT_VERTICAL_PADDING).max(ALERT_MIN_HEIGHT);
+        self.view.setFrameSize(NSSize::new(INFO_MIN_WIDTH, height));
+        self.view.setNeedsDisplay(true);
+    }
 }
 
 /// A template image with the 18 and 36 px renderings.
@@ -542,10 +735,10 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
         // the lines drawn by Tinydial do the same.
         let images_shown = !has_image_visibility(&NSMenuItem::new(mtm));
         let items = Items {
-            error: alert_item(mtm, "", None),
-            automation: alert_item(mtm, Text::AllowAutomation.get(), Some((TAG_AUTOMATION, h))),
-            local_network: alert_item(mtm, Text::AllowLocalNetwork.get(), Some((TAG_LOCAL_NETWORK, h))),
-            media_keys: alert_item(mtm, Text::AllowMediaKeys.get(), Some((TAG_MEDIA_KEYS, h))),
+            error: alert_line(mtm, "", None, images_shown),
+            automation: alert_line(mtm, Text::AllowAutomation.get(), Some((TAG_AUTOMATION, h)), images_shown),
+            local_network: alert_line(mtm, Text::AllowLocalNetwork.get(), Some((TAG_LOCAL_NETWORK, h)), images_shown),
+            media_keys: alert_line(mtm, Text::AllowMediaKeys.get(), Some((TAG_MEDIA_KEYS, h)), images_shown),
             track: info_line(mtm, "music.note", images_shown),
             player: info_line(mtm, "hifispeaker", images_shown),
             previous: new_item(mtm, Text::Previous.get(), "backward.fill", Some((TAG_PREVIOUS, h))),
@@ -566,7 +759,7 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
         let quit = new_item(mtm, Text::Quit.get(), "power", Some((TAG_QUIT, h)));
         quit.setKeyEquivalent(ns_string!("q"));
         for item in
-            [&items.error, &items.automation, &items.local_network, &items.media_keys, &items.track.item, &items.player.item]
+            [&items.error.item, &items.automation.item, &items.local_network.item, &items.media_keys.item, &items.track.item, &items.player.item]
         {
             menu.addItem(item);
         }
@@ -667,13 +860,16 @@ pub fn open_menu(seconds: f64, report: std::path::PathBuf) {
 }
 
 /// Dev tool (`--tray-remote`): writes to `report` the status item's frame,
-/// in points from the top left of the screen: `icon X Y W H`. The image
-/// shown goes next to it (extension `.png`), for when a menu bar manager
-/// hides the icon from `screencapture`.
+/// in points from the top left of the screen: `icon X Y W H`, then the
+/// menu's size as AppKit lays it out, without opening it: `size W H`. The
+/// image shown goes next to it (extension `.png`), for when a menu bar
+/// manager hides the icon from `screencapture`.
 pub fn locate_icon(report: std::path::PathBuf) {
     TRAY.with(|t| {
-        let Some(tray) = t.borrow().as_ref().map(|t| (t.mtm, t.status_item.button(t.mtm))) else { return };
-        let (mtm, Some(button)) = tray else { return };
+        let Some(tray) = t.borrow().as_ref().map(|t| (t.mtm, t.status_item.button(t.mtm), t.menu.size())) else {
+            return;
+        };
+        let (mtm, Some(button), menu) = tray else { return };
         let png = button
             .image()
             .and_then(|image| image.TIFFRepresentation())
@@ -690,7 +886,13 @@ pub fn locate_icon(report: std::path::PathBuf) {
         let screen_h = objc2_app_kit::NSScreen::mainScreen(mtm).map_or(0.0, |s| s.frame().size.height);
         if let Some(f) = button.window().map(|w| w.frame()) {
             let top = screen_h - f.origin.y - f.size.height;
-            let _ = std::fs::write(&report, format!("icon {} {} {} {}\n", f.origin.x, top, f.size.width, f.size.height));
+            let _ = std::fs::write(
+                &report,
+                format!(
+                    "icon {} {} {} {}\nsize {} {}\n",
+                    f.origin.x, top, f.size.width, f.size.height, menu.width, menu.height
+                ),
+            );
         }
     });
 }
@@ -747,6 +949,10 @@ pub fn set_shortcuts(shortcuts: Vec<(Action, Shortcut)>) {
                     None => item.setKeyEquivalent(ns_string!("")),
                 }
             }
+            // The shortcuts' column changes the menu's width.
+            if let Some(spec) = &tray.shown_spec {
+                tray.lay_out_alerts(spec);
+            }
         }
         None => PENDING.with(|p| p.borrow_mut().1 = Some(shortcuts)),
     });
@@ -788,14 +994,6 @@ impl Tray {
         let items = &self.items;
         let set_title = |item: &NSMenuItem, title: &str| item.setTitle(&NSString::from_str(title));
 
-        items.error.setHidden(spec.error.is_none());
-        if let Some(error) = &spec.error {
-            set_title(&items.error, error);
-        }
-        items.automation.setHidden(!spec.allow_automation);
-        items.local_network.setHidden(!spec.allow_local_network);
-        items.media_keys.setHidden(!spec.allow_media_keys);
-
         let state_column = spec.muted || spec.shuffle || spec.repeat;
         items.track.item.setHidden(spec.track.is_none());
         if let Some(track) = &spec.track {
@@ -830,6 +1028,30 @@ impl Tray {
         };
         set_title(&items.play_pause, title);
         items.play_pause.setImage(symbol(image).as_deref());
+        self.lay_out_alerts(spec);
+    }
+
+    /// The alert lines, last: they wrap to the width that the other lines
+    /// give the menu (their views ask for less).
+    fn lay_out_alerts(&self, spec: &MenuSpec) {
+        let items = &self.items;
+        let state_column = spec.muted || spec.shuffle || spec.repeat;
+        let lines = [
+            (&items.error, spec.error.as_deref()),
+            (&items.automation, spec.allow_automation.then(|| Text::AllowAutomation.get())),
+            (&items.local_network, spec.allow_local_network.then(|| Text::AllowLocalNetwork.get())),
+            (&items.media_keys, spec.allow_media_keys.then(|| Text::AllowMediaKeys.get())),
+        ];
+        for (line, _) in &lines {
+            line.item.setHidden(true);
+        }
+        let width = self.menu.size().width;
+        for (line, text) in lines {
+            if let Some(text) = text {
+                line.set(text, width, state_column);
+                line.item.setHidden(false);
+            }
+        }
     }
 
     fn apply_icon(&mut self, icon: IconChoice) {
