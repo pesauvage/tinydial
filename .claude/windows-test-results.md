@@ -82,7 +82,9 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
   `--osd-ramp` : barre de 0 à 100 % en 0,73 s, sans à-coup. Images : intervalle
   médian de 14,2 ms, mais 18 % des intervalles sautent un tick (28 à 35 ms) :
   fluidité du défilement à juger à l'œil.
-- « Effets d'animation » désactivés :
+- « Effets d'animation » désactivés : ✅ (08/12) le code prend le mode réduit (plan de
+  2,4 s) ; le titre long ne défile pas : il s'efface en fondu puis réapparaît sur sa
+  fin (vu par l'utilisateur). Réglage remis sur On.
 - Acrylique (`dwm-layered`, `dwm-plain`, `accent`) et conclusion : ⚠️ seul `accent`
   floute (coins arrondis, grain). `dwm-plain` et `dwm-layered` donnent un gris uni
   (#454545 à #474747) : c'est le repli de Windows pour une fenêtre inactive, et la
@@ -150,7 +152,22 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
   `tray-dark.png`). Windows l'a d'abord rangée dans le menu caché ; le réglage
   « Other system tray icons » ne l'en a pas sortie, l'utilisateur l'a glissée sur la
   barre.
-- Menu (lignes, icônes, raccourcis, mode sombre, variantes, clics) :
+  États simulés (`--tray-remote`, 12/12, sombre, 32 × 32 capturés) : volume 0, 3, 45,
+  100 et sans volume justes ; erreur avec bulles actives : pas de triangle ; erreur
+  avec bulles coupées : triangle orange ; bulles rallumées : icône normale ✅.
+- Menu (lignes, icônes, raccourcis, mode sombre, variantes, clics) : ✅ (08/12 et
+  12/12). Mode sombre, une icône Fluent nette par ligne, raccourcis alignés à droite,
+  lignes d'information en gris (titre japonais bien affiché, « Spotify · 75% »).
+  Clic gauche et clic droit ouvrent le même menu, 5 ms après sa mise à jour
+  (`opens after its refresh (5 ms)`). Un clic sur Pause / Play agit comme le
+  raccourci, avec sa bulle. Raccourci Suivant menu ouvert : un seul Suivant, le menu
+  se ferme (normal sous Windows). Open Log ouvre le journal dans le Bloc-notes ;
+  Check for Updates ouvre la page Releases dans le navigateur ✅.
+  Variantes (`menu-noplayer.png`, `menu-unreachable.png`, `menu-tv.png`,
+  `menu-error.png`) : « No player found » et « Can't reach Sonos » en tête, commandes
+  grisées ; TV : « Arc Ultra + One (Sonos) · 45% », commandes grisées ; erreur :
+  « Error: Can't reach Sonos », le morceau, l'enceinte, commandes actives ✅.
+  ⚠️ Mineur : l'info-bulle « Tinydial » de l'icône s'affiche par-dessus le menu ouvert.
 - Gestes de D2 (1 à 5) :
 
 ## Réglages (parties Windows de D3)
