@@ -1,7 +1,7 @@
 # Tinydial
 
-Control your music from the keyboard on macOS: volume, play/pause, next and previous,
-with global shortcuts, for the **Spotify app** on your Mac and your **Sonos speakers**.
+Control your music from the keyboard on macOS and Windows: volume, play/pause, next and previous,
+with global shortcuts, for the **Spotify app** on your Mac/Windows and your **Sonos speakers**.
 A small bubble shows what happened.
 
 **macOS only for now.** Windows 10/11 and an optional Spotify API mode are in progress.
