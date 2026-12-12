@@ -99,12 +99,18 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           python3 - <<'PY'
-          import datetime, glob, json, os, pathlib
+          import base64, datetime, glob, json, os, pathlib
           tag = os.environ["TAG"]
           base = f"https://github.com/{os.environ['REPO']}/releases/download/{tag}/"
           def entry(path):
               name = pathlib.Path(path).name
-              return {"url": base + name, "signature": pathlib.Path(path + ".sig").read_text()}
+              signature = pathlib.Path(path + ".sig").read_text()
+              # The apps refuse an update signed for another version than the
+              # one announced (requireSignedVersion): the tag must match.
+              signed = base64.b64decode(signature).decode()
+              if f"version:{tag.removeprefix('v')}" not in signed.split():
+                  raise SystemExit(f"{name} is not signed for {tag}: bump the version first")
+              return {"url": base + name, "signature": signature}
           platforms = {"darwin-aarch64": entry("dist/Tinydial.app.tar.gz")}
           setup = glob.glob("dist/*-setup.exe")
           if setup:
