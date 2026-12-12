@@ -112,8 +112,16 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
     un seul pas. UIPI cache l'état du clavier à Tinydial (intégrité moyenne) :
     `GetAsyncKeyState` donne 0 pour toutes les touches (sonde dans le même contexte
     que Tinydial), le plugin envoie `Released` aussitôt. Le raccourci lui-même passe.
-    Décision : correction après les gestes (laisser Windows répéter le raccourci,
-    sans `MOD_NOREPEAT`), à valider par un geste.
+    Décision : laisser Windows répéter le raccourci, sans `MOD_NOREPEAT`.
+    ✅ Corrigé (commit ef6e5b6, `global-hotkey` 0.8.0 recopié dans
+    `src-tauri/vendor/`) : les répétitions de Windows ne passent que si la touche
+    ne paraît plus tenue ; Tinydial reconnaît l'état caché (modificateurs lus
+    relâchés à l'appui) et suit ces répétitions, le volume au plus toutes les
+    83 ms, les autres actions une seule fois par appui. Mesuré avec ATK HUB au
+    premier plan : premier pas, 509 ms, puis un pas toutes les 94 ms (Windows
+    répète toutes les 31 ms, un sur trois passe), arrêt au relâchement (vu par
+    l'utilisateur). Suivant tenu 2 s : un seul morceau ✅. Bureau au premier plan :
+    répétition de Tinydial inchangée (500 ms puis ~80 ms).
 
 ## C2 : app Spotify locale
 - Session SMTC (id), Spotify ouvert sans lecture : ✅ id `Spotify.exe`. ⚠️ Spotify
@@ -229,6 +237,7 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
 (`shown at (2716, 956)` sur le second écran).
 
 ## Corrections (commits)
+- ef6e5b6 : répétition du volume avec une app administrateur au premier plan (UIPI).
 - 4c6cfb6 : le tray relit l'échelle de la barre des tâches après un changement d'affichage.
 - 7b4960e : répétition du volume plafonnée à la cadence du Mac, calée sur l'heure
   prévue.
