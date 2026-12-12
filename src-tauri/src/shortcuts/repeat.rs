@@ -15,6 +15,14 @@
 //! A `Pressed` for the held action while its repeat runs is an OS repeat and
 //! is ignored.
 //!
+//! Windows hides the key state from Tinydial when an elevated window has the
+//! focus (UIPI: `GetAsyncKeyState` reads 0 for every key): the plugin then
+//! reports the release at once, and passes Windows' own repeats as new
+//! presses (patched `global-hotkey`, see `vendor/`). A press whose modifiers
+//! read as released is such a press: no timer then, the OS repeats drive the
+//! volume, never faster than [`FASTEST`]; for the other actions, a held key
+//! counts once.
+//!
 //! [`Repeater`] holds the logic with time passed in, for the tests;
 //! [`Dispatcher`] runs it, with one timer thread per hold.
 
@@ -36,6 +44,8 @@ const MIN_INTERVAL: Duration = Duration::from_millis(30);
 /// behave the same. Windows' default (30 a second) was too fast for the
 /// volume (user, C1 on the PC).
 pub const FASTEST: Duration = Duration::from_micros(83_333);
+/// Margin for the jitter of Windows' repeats, when they drive the volume.
+const JITTER: Duration = Duration::from_millis(10);
 
 /// Delay before the first repeat, then interval between repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,11 +139,28 @@ struct Hold {
     interval: Duration,
 }
 
+/// The last press read with the key state hidden.
+#[derive(Debug)]
+struct Hidden {
+    action: Action,
+    /// The last press, passed on or not.
+    pressed: Instant,
+    /// The last press passed on.
+    passed: Instant,
+}
+
 /// The repeat logic, without threads or clocks.
 #[derive(Debug, Default)]
 pub struct Repeater {
     hold: Option<Hold>,
     last_id: u64,
+    hidden: Option<Hidden>,
+}
+
+/// Whether the key state is hidden from Tinydial: a shortcut with modifiers
+/// was just pressed, and none of them reads as held.
+pub fn key_state_hidden(modifiers: Modifiers, held: Option<Modifiers>) -> bool {
+    !modifiers.is_empty() && held.is_some_and(|held| !held.intersects(modifiers))
 }
 
 impl Repeater {
@@ -149,6 +176,7 @@ impl Repeater {
     ) -> Decision {
         match state {
             ShortcutState::Pressed => {
+                self.hidden = None;
                 if self.hold.as_ref().is_some_and(|hold| hold.action == action) {
                     return Decision::Ignore;
                 }
@@ -174,6 +202,31 @@ impl Repeater {
                 }
                 Decision::Forward
             }
+        }
+    }
+
+    /// A press read with the key state hidden: Windows' repeats come as
+    /// presses, and no release tells when the key goes up. The volume passes
+    /// at most every [`FASTEST`] (less a margin for the jitter of the OS
+    /// repeats); another action passes only after a gap longer than the
+    /// keyboard delay, so that a held key counts once.
+    pub fn on_hidden_press(&mut self, action: Action, now: Instant, timing: RepeatTiming) -> Decision {
+        self.hold = None;
+        let previous = self.hidden.take().filter(|hidden| hidden.action == action);
+        let passes = match &previous {
+            None => true,
+            Some(hidden) if action.repeats() => now.saturating_duration_since(hidden.passed) + JITTER >= FASTEST,
+            Some(hidden) => now.saturating_duration_since(hidden.pressed) > timing.delay + JITTER * 10,
+        };
+        self.hidden = Some(Hidden {
+            action,
+            pressed: now,
+            passed: if passes { now } else { previous.map_or(now, |hidden| hidden.passed) },
+        });
+        if passes {
+            Decision::Forward
+        } else {
+            Decision::Ignore
         }
     }
 
@@ -213,6 +266,7 @@ impl Repeater {
     /// Ends the current hold, if any.
     pub fn stop(&mut self) {
         self.hold = None;
+        self.hidden = None;
     }
 }
 
@@ -249,12 +303,18 @@ impl Dispatcher {
 
     /// A shortcut event from the plugin (on the main thread).
     pub fn on_key(self: &Arc<Self>, action: Action, modifiers: Modifiers, state: ShortcutState) {
-        let timing = if state == ShortcutState::Pressed && action.repeats() {
+        let hidden = state == ShortcutState::Pressed && key_state_hidden(modifiers, (self.held_modifiers)());
+        let timing = if state == ShortcutState::Pressed && (hidden || action.repeats()) {
             (self.timing)()
         } else {
             RepeatTiming::new(Duration::ZERO, Duration::ZERO)
         };
-        let decision = self.lock().on_key(action, modifiers, state, Instant::now(), timing);
+        let decision = if hidden {
+            debug!("{action}: key state hidden (an elevated window has the focus?)");
+            self.lock().on_hidden_press(action, Instant::now(), timing)
+        } else {
+            self.lock().on_key(action, modifiers, state, Instant::now(), timing)
+        };
         // A released or replaced hold ends its timer thread now.
         self.wake.notify_all();
 
@@ -263,6 +323,7 @@ impl Dispatcher {
             ShortcutState::Released => KeyState::Released,
         };
         match decision {
+            Decision::Ignore if hidden => debug!("{action}: repeat from Windows ignored, too soon"),
             Decision::Ignore => debug!("{action}: repeated press ignored, already repeating"),
             Decision::Forward => (self.handler)(ActionEvent { action, state }),
             Decision::ForwardAndRepeat(id) => {
@@ -652,6 +713,71 @@ mod tests {
     fn interval_has_a_floor() {
         assert_eq!(RepeatTiming::new(DELAY, Duration::ZERO).interval, MIN_INTERVAL);
         assert_eq!(RepeatTiming::new(DELAY, INTERVAL).interval, INTERVAL);
+    }
+
+    #[test]
+    fn hidden_key_state_is_read_from_the_modifiers() {
+        assert!(key_state_hidden(HYPER, Some(Modifiers::empty())));
+        assert!(!key_state_hidden(HYPER, Some(Modifiers::CONTROL)));
+        assert!(!key_state_hidden(HYPER, None), "unknown: taken as held");
+        assert!(!key_state_hidden(Modifiers::empty(), Some(Modifiers::empty())), "no modifier to read");
+    }
+
+    /// Windows' repeats (500 ms, then every 33 ms) with the key state hidden:
+    /// the volume follows them, never faster than `FASTEST`.
+    #[test]
+    fn hidden_volume_follows_the_os_repeats_at_most_at_the_fastest_rate() {
+        let mut repeater = Repeater::default();
+        let t0 = Instant::now();
+        let windows = RepeatTiming::new(DELAY, ms(33));
+        let mut passed = Vec::new();
+        for at in std::iter::once(0).chain((0..12).map(|n| 500 + n * 33)) {
+            if repeater.on_hidden_press(Action::VolumeUp, t0 + ms(at), windows) == Decision::Forward {
+                passed.push(at);
+            }
+            // The plugin reports the release at once: it changes nothing.
+            repeater.on_key(Action::VolumeUp, HYPER, ShortcutState::Released, t0 + ms(at + 1), windows);
+        }
+        assert_eq!(passed, [0, 500, 599, 698, 797]);
+    }
+
+    #[test]
+    fn hidden_held_key_counts_once_for_other_actions() {
+        let mut repeater = Repeater::default();
+        let t0 = Instant::now();
+        let windows = RepeatTiming::new(DELAY, ms(33));
+        let press = |repeater: &mut Repeater, at| repeater.on_hidden_press(Action::NextTrack, t0 + ms(at), windows);
+        assert_eq!(press(&mut repeater, 0), Decision::Forward);
+        for at in (0..20).map(|n| 500 + n * 33) {
+            assert_eq!(press(&mut repeater, at), Decision::Ignore, "repeat at {at} ms");
+        }
+        // Released, then pressed again a second later: a new press.
+        assert_eq!(press(&mut repeater, 2_200), Decision::Forward);
+    }
+
+    #[test]
+    fn hidden_press_of_another_action_passes_at_once() {
+        let mut repeater = Repeater::default();
+        let t0 = Instant::now();
+        assert_eq!(repeater.on_hidden_press(Action::VolumeUp, t0, timing()), Decision::Forward);
+        assert_eq!(repeater.on_hidden_press(Action::VolumeDown, t0 + ms(20), timing()), Decision::Forward);
+        assert_eq!(repeater.on_hidden_press(Action::VolumeUp, t0 + ms(40), timing()), Decision::Forward);
+    }
+
+    /// The dispatcher sends no repeat of its own when the key state is hidden.
+    #[test]
+    fn dispatcher_does_not_repeat_when_the_key_state_is_hidden() {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let dispatcher = Dispatcher::with_system(
+            Box::new(move |event| tx.lock().unwrap().send(event).unwrap()),
+            || RepeatTiming::new(Duration::from_millis(40), Duration::from_millis(30)),
+            || Some(Modifiers::empty()),
+        );
+        dispatcher.on_key(Action::VolumeDown, HYPER, ShortcutState::Pressed);
+        let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first, ActionEvent { action: Action::VolumeDown, state: KeyState::Pressed });
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err(), "a repeat of its own");
     }
 
     /// The real threads, with short timings.
