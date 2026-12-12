@@ -211,12 +211,27 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
 - Wi-Fi coupé puis rallumé :
 
 ## C4 : installeur et icônes
-- `npx tauri build` :
-- Installation (SmartScreen, emplacement, langue, WebView2) :
-- Premier lancement (dossier, config, journal) :
-- Mémoire (repos, Réglages ouverts, après fermeture) :
-- Mise à jour par-dessus :
-- Désinstallation :
+- `npx tauri build` : ✅ (12/12, après `npm install` dans le dossier du projet, accord
+  de l'utilisateur) 142 s ; `Tinydial_0.1.0_x64-setup.exe` de **1,7 Mo** ; Tauri
+  télécharge NSIS 3.13 au premier build.
+- Installation : installeur copié dans Téléchargements avec la marque « téléchargé »
+  (`Zone.Identifier`, ZoneId=3). Avertissement « éditeur inconnu », passé en un clic
+  (texte exact non relevé). Pas d'invite administrateur ✅. Installé dans
+  `%LOCALAPPDATA%\Tinydial` (`tinydial.exe` 4,8 Mo, `uninstall.exe`) ✅. Installeur en
+  anglais (Windows en anglais). WebView2 déjà présent. ❌ puis corrigé : éditeur
+  « github » dans Applications (déduit de l'identifiant) → `publisher` « pesauvage »
+  (commit 0e23513, pas réinstallé pour le voir).
+- Premier lancement : la version installée reprend `%APPDATA%\Tinydial` ✅.
+  Lancement au démarrage : grisé dans une copie `cargo build` (voulu), actif dans la
+  version installée : `Run\Tinydial` = `"…\AppData\Local\Tinydial\tinydial.exe"` ✅.
+- Mémoire (jeu de travail privé, colonne du Gestionnaire des tâches) : Réglages ouverts :
+  `tinydial.exe` 7,6 Mo + 6 processus WebView2 ≈ 103 Mo ; 2 min après leur fermeture :
+  WebView2 arrêté, `tinydial.exe` **8 Mo** ✅ (Mac : 14 Mo).
+- Mise à jour par-dessus, Tinydial ouvert : « Tinydial is running! Click OK to kill
+  it », puis relancé ; config identique (empreinte), entrée de démarrage gardée ✅.
+- Désinstallation (Settings → Apps) : app, `Run\Tinydial`, entrée de désinstallation,
+  `%APPDATA%\Tinydial`, données WebView2 et raccourci du menu Démarrer supprimés ✅.
+  Config de développement remise ensuite (copie faite avant C4).
 
 ## Langue
 - Liste des langues de Windows, ligne `language: …` du journal : ✅ en-US puis
@@ -237,6 +252,8 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
 (`shown at (2716, 956)` sur le second écran).
 
 ## Corrections (commits)
+- 9d0c696 : aléatoire grisé pour Spotify sous Windows ; répétition écrite gardée 2 s.
+- 0e23513 : éditeur de l'installeur.
 - ef6e5b6 : répétition du volume avec une app administrateur au premier plan (UIPI).
 - 4c6cfb6 : le tray relit l'échelle de la barre des tâches après un changement d'affichage.
 - 7b4960e : répétition du volume plafonnée à la cadence du Mac, calée sur l'heure
@@ -282,6 +299,8 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
   la règle 1 du §1, commun aux deux systèmes ; non codé ici). Seul un Spotify qui
   sort par l'ordinateur est concerné : en Spotify Connect, la Sonos qui le joue a
   Spotify pour source et reste « en lecture » (règle 1 inchangée).
+- 12/12 : ordre du volet des Réglages voulu : Général, Shortcuts, Players, API Mode
+  (commun aux deux systèmes, §7 ; pour le chef de projet, non codé ici).
 - 12/12 : essais allégés. Non testés, risque jugé faible : contraste élevé,
   variantes de l'essai acrylique (clic traversant, mode clair, transparence
   coupée), verrouillage seul (Win+L ; veille et réveil vus), mesures fines de
