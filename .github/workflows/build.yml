@@ -44,6 +44,13 @@ jobs:
 
       - run: npm ci
 
+      # The unit tests on Windows (milestone C): the Windows code is written
+      # on a Mac, where they cannot run.
+      - name: Unit tests (Windows)
+        if: runner.os == 'Windows'
+        working-directory: src-tauri
+        run: cargo test --locked
+
       - run: npx tauri build ${{ matrix.args }}
 
       - uses: actions/upload-artifact@v4

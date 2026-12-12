@@ -93,15 +93,16 @@ impl SonosBackend for LazySonos {
     }
 }
 
-/// The local Spotify app, through Apple Events.
-#[cfg(target_os = "macos")]
+/// The local Spotify app: Apple Events on macOS, the media controls and the
+/// volume mixer on Windows.
+#[cfg(any(target_os = "macos", windows))]
 pub struct LocalSpotifyApp;
 
-#[cfg(target_os = "macos")]
-mod mac {
+#[cfg(any(target_os = "macos", windows))]
+mod local {
     use super::{Failure, LocalSpotifyApp, NowPlaying, SpotifyBackend, Switch};
     use crate::player::executor::FailureKind;
-    use crate::spotify_mac::{self as app, Playback, Setting, SpotifyError};
+    use crate::spotify_app::{self as app, Playback, Setting, SpotifyError};
 
     fn setting(switch: Switch) -> Setting {
         match switch {
@@ -113,6 +114,8 @@ mod mac {
     fn failure(error: SpotifyError) -> Failure {
         let kind = match error {
             SpotifyError::NotRunning => FailureKind::SpotifyNotRunning,
+            // Windows asks no permission to drive Spotify.
+            #[cfg(target_os = "macos")]
             SpotifyError::PermissionDenied(_) => FailureKind::SpotifyNotPermitted,
             _ => FailureKind::Other,
         };
@@ -165,15 +168,19 @@ mod mac {
         fn set_switch(&mut self, switch: Switch, on: bool) -> Result<(), Failure> {
             app::set_setting(setting(switch), on).map_err(failure)
         }
+
+        fn can_switch(&self, switch: Switch) -> bool {
+            app::can_change(setting(switch))
+        }
     }
 }
 
-/// The local app on Windows comes with milestone C (SMTC, SPEC §9): until
-/// then it is never running, so `select` never picks it.
-#[cfg(not(target_os = "macos"))]
+/// No local app on other systems (out of scope, SPEC §1): never running,
+/// so `select` never picks it.
+#[cfg(not(any(target_os = "macos", windows)))]
 pub struct LocalSpotifyApp;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 impl SpotifyBackend for LocalSpotifyApp {
     fn is_running(&mut self) -> bool {
         false
@@ -220,11 +227,11 @@ impl SpotifyBackend for LocalSpotifyApp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn not_running() -> Failure {
     Failure {
         kind: super::executor::FailureKind::SpotifyNotRunning,
         message: crate::messages::Text::SpotifyNotRunning.get().into(),
-        detail: "local Spotify app not supported on this OS yet".into(),
+        detail: "no local Spotify app on this OS".into(),
     }
 }

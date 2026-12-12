@@ -16,6 +16,11 @@ const SEARCH_TARGET: &str = "urn:schemas-upnp-org:device:ZonePlayer:1";
 /// multicast over Wi-Fi gets lost (seen on the real speakers: one of two
 /// answered a single request).
 const RESENDS: [Duration; 2] = [Duration::from_millis(300), Duration::from_millis(700)];
+/// Room for any SSDP answer: Windows fails a read into a smaller buffer
+/// (`WSAEMSGSIZE`) where macOS cuts the datagram.
+const BUFFER: usize = 8192;
+/// Windows' `WSAEMSGSIZE`.
+const WSAEMSGSIZE: i32 = 10040;
 
 /// One Sonos answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +88,10 @@ pub fn parse_answer(data: &[u8], from: SocketAddr, after: Duration) -> Option<An
 /// An error means the request could not be sent at all: on macOS,
 /// `HostUnreachable` (`EHOSTUNREACH`) there means the Local Network
 /// permission is missing (SPEC §9, step 0).
+///
+/// Windows: its firewall lets unicast answers to a multicast request in for
+/// 3 s by default, and the speakers answer within 1 s: no firewall rule is
+/// needed (C3, decided 30/11/2026; to check on a PC).
 pub fn search(timeout: Duration, grace: Duration) -> io::Result<Vec<Answer>> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     socket.set_multicast_ttl_v4(2)?;
@@ -92,7 +101,7 @@ pub fn search(timeout: Duration, grace: Duration) -> io::Result<Vec<Answer>> {
     let mut resends = RESENDS.iter().peekable();
     let mut deadline = started + timeout;
     let mut answers: Vec<Answer> = Vec::new();
-    let mut buf = [0u8; 2048];
+    let mut buf = vec![0u8; BUFFER];
     loop {
         let now = Instant::now();
         if now >= deadline {
@@ -127,16 +136,34 @@ pub fn search(timeout: Duration, grace: Duration) -> io::Result<Vec<Answer>> {
                     answers.push(answer);
                 }
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(e) if is_harmless(&e) => {}
             Err(e) => return Err(e),
         }
     }
     Ok(answers)
 }
 
+/// Read errors that end neither the search nor the discovery: the wait
+/// is over; Windows reports an ICMP « port unreachable » from an earlier
+/// send as `ConnectionReset` on the next read, and a datagram too big for
+/// the buffer as `WSAEMSGSIZE`.
+fn is_harmless(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::ConnectionReset)
+        || (cfg!(windows) && e.raw_os_error() == Some(WSAEMSGSIZE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harmless_read_errors() {
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut, io::ErrorKind::ConnectionReset] {
+            assert!(is_harmless(&io::Error::from(kind)), "{kind:?}");
+        }
+        assert!(!is_harmless(&io::Error::from(io::ErrorKind::HostUnreachable)));
+        assert_eq!(is_harmless(&io::Error::from_raw_os_error(WSAEMSGSIZE)), cfg!(windows));
+    }
 
     fn from() -> SocketAddr {
         "192.168.1.200:1900".parse().unwrap()

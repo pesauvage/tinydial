@@ -1,9 +1,8 @@
-//! The tray menu outside macOS: Tauri's menu, with the same lines as on
-//! macOS but without icons (the Windows menu with Segoe Fluent icons comes
-//! after D2), the artist on the title's line, and the shortcuts as menu
-//! accelerators. The icon stays the fixed knob for now. No volume slider:
-//! a native menu cannot hold one (SPEC §6, to find in C); Mute, Shuffle and
-//! Repeat are check lines.
+//! The tray menu on neither macOS nor Windows (out of scope, SPEC §1, but
+//! kept compiling): Tauri's menu, with the same lines as on macOS but
+//! without icons, the artist on the title's line, and the shortcuts as menu
+//! accelerators. The icon stays the fixed knob. No volume slider: a native
+//! menu cannot hold one (SPEC §6); Mute, Shuffle and Repeat are check lines.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};

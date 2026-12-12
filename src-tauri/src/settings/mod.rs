@@ -101,7 +101,7 @@ pub fn init(app: &App) {
             }
         }
         None if login.available() => {}
-        None => info!("launch at login: unavailable here (Tinydial is not in Applications)"),
+        None => info!("launch at login: unavailable here (not an installed copy: a cargo build, or outside Applications on macOS)"),
     }
     app.manage(SettingsState {
         login,

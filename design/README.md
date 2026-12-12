@@ -61,5 +61,17 @@ $f -o src-tauri/icons/tray/$n.png; rsvg-convert -w 36 -h 36 $f -o
 src-tauri/icons/tray/$n@2x.png; done`. L'app charge les deux tailles dans la même
 image (18 px pour un écran non Retina, 36 px pour Retina).
 
+Sous Windows (C), les mêmes images en noir, une bande par taille de la zone de
+notification (16, 20, 24, 32, 40 et 48 px, de 100 % à 300 %) :
+`src-tauri/icons/windows-tray/volume-N.png`, 13 cases de N × N px dans l'ordre `none`,
+`v000` à `v100`, `warning`. L'app les teint (blanc sur une barre des tâches sombre,
+noir sur une claire, le triangle en orange) et efface la molette sous le triangle.
+Rendu, depuis la racine du dépôt (bash) :
+`for s in 16 20 24 32 40 48; do cells=(); for n in none v000 v010 v020 v030 v040 v050
+v060 v070 v080 v090 v100 warning; do rsvg-convert -w $s -h $s design/tray/volume/$n.svg
+-o /tmp/$n-$s.png; cells+=(/tmp/$n-$s.png); done; magick "${cells[@]}" -background none
++append +repage -define png:color-type=6 src-tauri/icons/windows-tray/volume-$s.png;
+done`.
+
 Le `.icns` n'a qu'une variante (claire) : les variantes sombre et « Teinté » de
 macOS 26 demandent un fichier Icon Composer, laissé pour plus tard.

@@ -44,7 +44,6 @@
 //! switches back, and the menu does not show the old value.
 
 mod apple_events;
-pub mod cli;
 
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
@@ -368,6 +367,11 @@ pub fn setting(setting: Setting) -> Result<bool, SpotifyError> {
     result
 }
 
+/// Whether Tinydial can read and change `setting`: both, on macOS.
+pub fn can_change(_setting: Setting) -> bool {
+    true
+}
+
 /// Turns shuffle or repeat on or off.
 pub fn set_setting(setting: Setting, on: bool) -> Result<(), SpotifyError> {
     let start = Instant::now();
@@ -540,7 +544,7 @@ fn position_from_secs(secs: f64) -> Option<Duration> {
 
 /// The volume to write so that Spotify reads back `target`: N + 1, capped at
 /// 100 (writing 100 reads back 100).
-fn volume_to_send(target: u8) -> u8 {
+pub fn volume_to_send(target: u8) -> u8 {
     target.saturating_add(1).min(100)
 }
 

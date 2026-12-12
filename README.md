@@ -4,14 +4,14 @@ Control your music from the keyboard on macOS and Windows: volume, play/pause, n
 with global shortcuts, for the **Spotify app** on your Mac/Windows and your **Sonos speakers**.
 A small bubble shows what happened.
 
-**macOS only for now.** Windows 10/11 and an optional Spotify API mode are in progress.
+An optional Spotify API mode is in progress.
 
 <p align="center">
   <img src="docs/bubble.png" width="620" alt="Two bubbles: the volume at 45%, and the track “Les Nuits de juillet” by Camille Arden after Next">
 </p>
 
-Tinydial lives in the menu bar. Press your shortcut, and the volume of whatever is
-playing goes up.
+Tinydial lives in the menu bar on macOS and in the notification area on Windows. Press
+your shortcut, and the volume of whatever is playing goes up.
 
 Tinydial is not affiliated with, endorsed by or sponsored by Spotify or Sonos.
 
@@ -33,33 +33,35 @@ So I built Tinydial.
 ## Features
 
 - **Your shortcuts**: volume up and down, play/pause, next and previous. By default
-  <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd> with the arrows and <kbd>Space</kbd>; change
-  them in Settings: any combination, even a single key such as F13 (macOS refuses
-  <kbd>⌥</kbd> or <kbd>⌥</kbd><kbd>⇧</kbd> as the only modifiers). Hold a volume key to
-  keep going. Mute, shuffle and repeat have no shortcut by default: add yours in
-  Settings.
-- **Keyboard media keys** (optional, off by default): ⏯, ⏭, ⏮, Mute and Volume ±
+  <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd> on macOS and
+  <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Shift</kbd> on Windows, with the arrows and
+  <kbd>Space</kbd>; change them in Settings. On macOS, any combination works, even a
+  single key such as F13 (macOS refuses <kbd>⌥</kbd> or <kbd>⌥</kbd><kbd>⇧</kbd> as the
+  only modifiers). Hold a volume key to keep going. Mute, shuffle and repeat have no
+  shortcut by default: add yours in Settings.
+- **Keyboard media keys** (macOS, optional, off by default): ⏯, ⏭, ⏮, Mute and Volume ±
   control the music when it plays away from your Mac, on a Sonos speaker or through
   Spotify Connect. When it plays on your Mac, or nothing plays, they work as usual. ⏯
   also resumes a speaker that Tinydial paused. Needs a permission: see
   [Permissions](#permissions).
 - **The device that is playing**: the Spotify app, even when it plays on a speaker or a
   TV through Spotify Connect, and your Sonos speakers, with their group volume. Tinydial
-  changes the player's own volume, never your Mac's.
+  changes the player's own volume, never your computer's.
 - **No player to choose**: Tinydial controls what is playing, or else the last player
   you controlled, so Play resumes it. The menu shows which one.
-- **Feedback**: a small bubble under the notch (can be disabled) shows the new volume or
-  track, and the menu bar icon shows the volume.
-- **The menu**: a volume slider, Mute, Shuffle and Repeat, with the player's current
-  state, next to previous, play/pause and next.
-- **Light**: about 20 MB of memory and no CPU when idle.
+- **Feedback**: a small bubble (under the notch on macOS, above the taskbar on Windows;
+  can be disabled) shows the new volume or track, and the icon shows the volume.
+- **The menu**: Mute, Shuffle and Repeat, with the player's current state, next to
+  previous, play/pause and next; on macOS, a volume slider too.
+- **Light**: about 20 MB of memory on macOS and 10 MB on Windows, and no CPU when idle.
 - **Free and private**: open source, no account, no tracking, nothing sent over the
   Internet, and no permission over your keyboard unless you turn on the media keys.
 
-**Requirements**: a Mac with Apple silicon and macOS 26 or later, the Spotify desktop
-app, and for Sonos, a Mac on the same network as the speakers.
+**Requirements**: a Mac with Apple silicon and macOS 26 or later, or a PC with
+Windows 10 or 11 (64-bit); the Spotify desktop app; and for Sonos, a computer on the
+same network as the speakers.
 
-## Install
+## Install on macOS
 
 1. Download the `.dmg` file from the
    [Releases page](https://github.com/pesauvage/tinydial/releases).
@@ -87,7 +89,21 @@ downloaded files:
 xattr -dr com.apple.quarantine /Applications/Tinydial.app
 ```
 
-## Permissions
+## Install on Windows
+
+1. Download `Tinydial_x.y.z_x64-setup.exe` from the
+   [Releases page](https://github.com/pesauvage/tinydial/releases).
+2. Open it. Tinydial isn't signed, so Windows warns about an unknown publisher (or
+   SmartScreen says *Windows protected your PC*: click **More info**, then
+   **Run anyway**). The installer asks for no administrator rights: it installs
+   Tinydial for your account only, in `%LOCALAPPDATA%\Tinydial`, and adds WebView2
+   (used by Settings) if Windows doesn't have it.
+3. Tinydial starts. Its icon, a small dial, goes to the notification area; Windows often
+   hides a new icon behind the **^** arrow: drag it onto the taskbar to keep it in view.
+
+To update, run the new installer: it closes Tinydial and keeps your settings.
+
+## Permissions on macOS
 
 macOS asks for each permission once, the first time Tinydial needs it. Tinydial's
 explanation appears in each request.
@@ -124,6 +140,14 @@ Settings: **Privacy & Security → Automation** (turn on Spotify under Tinydial)
 **Privacy & Security → Local Network** (turn on Tinydial) or
 **Privacy & Security → Device Control and Data Access** (turn on Tinydial).
 
+## Permissions on Windows
+
+Windows asks no permission to control the Spotify app: Tinydial uses Windows' media
+controls and the volume mixer. For Sonos, Windows Defender Firewall may ask whether
+Tinydial may communicate on your networks: allow it on private networks. The speakers
+answer Tinydial's search from their own address; if the firewall blocks these answers,
+Tinydial finds no speaker.
+
 ## Sonos
 
 - Tinydial finds the speakers by itself, and controls each **group**: the menu shows
@@ -133,14 +157,20 @@ Settings: **Privacy & Security → Automation** (turn on Spotify under Tinydial)
 - On a TV or line-in input, the volume works; Play/Pause, Next and Previous show
   *Action not available for this source*.
 - Some networks block the search (guest Wi-Fi, VLANs, some mesh systems). Then quit
-  Tinydial and give the speakers' IP addresses in
-  `~/Library/Application Support/Tinydial/config.toml`:
+  Tinydial and give the speakers' IP addresses in its `config.toml`
+  (`~/Library/Application Support/Tinydial/` on macOS, `%APPDATA%\Tinydial\` on
+  Windows):
 
   ```toml
   sonos_hosts = ["192.168.1.20", "192.168.1.21"]
   ```
 
 ## Uninstall
+
+On Windows: **Settings → Apps → Installed apps → Tinydial → Uninstall**. This also
+removes its settings, its log and its login item.
+
+On macOS:
 
 1. Optional: in Settings → General, **Reset and quit** turns off **Open Tinydial at
    login**, deletes the settings and quits Tinydial. The log stays.
@@ -174,10 +204,17 @@ Settings: **Privacy & Security → Automation** (turn on Spotify under Tinydial)
   local interface (UPnP). Neither is guaranteed by its maker: an update of the Spotify
   app or of the Sonos firmware could break them.
 - No automatic updates: **Check for Updates** in the menu opens the Releases page.
+- On Windows, Tinydial sees the Spotify app through Windows' media controls:
+  - Spotify counts as open once it has played something since it started; until
+    then, Tinydial says *Spotify isn't responding*.
+  - Its volume is Spotify's volume in the Windows volume mixer, not the slider inside
+    Spotify.
+  - Shuffle can't be read or changed that way: the menu greys it out. Repeat works.
 
 ## Build from source
 
-You need a Mac with Apple silicon and macOS 26 or later, the Xcode Command Line Tools,
+On macOS, you need a Mac with Apple silicon and macOS 26 or later and the Xcode
+Command Line Tools; on Windows, the Microsoft C++ Build Tools. On both,
 [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) (the release builds use
 Node.js 24).
 
@@ -188,8 +225,9 @@ npm ci
 npx tauri build
 ```
 
-The app is in `src-tauri/target/release/bundle/macos/Tinydial.app`: move it to
-Applications.
+On macOS, the app is in `src-tauri/target/release/bundle/macos/Tinydial.app`: move it
+to Applications. On Windows, the installer is in
+`src-tauri/target/release/bundle/nsis/`.
 
 To work on it: `cd src-tauri && cargo build && cargo test`, and `cargo run` to launch
 it. The specification, in French, is in [`SPEC.md`](SPEC.md).

@@ -70,7 +70,8 @@ const button = (id, text, cls = "", disabled = false) =>
 
 function keysText(keys) {
   if (win()) {
-    return [keys.ctrl && "Ctrl", keys.alt && "Alt", keys.shift && t("SettingsKeyShift"), keys.meta && "Win", keys.key]
+    // Windows' order, as in the tray menu: « Win + Ctrl + Alt + Maj + A ».
+    return [keys.meta && "Win", keys.ctrl && "Ctrl", keys.alt && "Alt", keys.shift && t("SettingsKeyShift"), keys.key]
       .filter(Boolean)
       .join(" + ");
   }

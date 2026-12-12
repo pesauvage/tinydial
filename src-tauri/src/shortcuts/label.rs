@@ -5,8 +5,12 @@
 //! The key is stored by its physical position (`KeyboardEvent.code`), so a
 //! letter is labelled with what the user's layout prints on that key: the
 //! key of `KeyA` reads « Q » on an AZERTY keyboard (macOS: the current
-//! keyboard layout, `UCKeyTranslate`). Without a layout (tests, another
-//! thread, Windows until milestone C), the US label.
+//! keyboard layout, `UCKeyTranslate`; Windows: the layout of the window in
+//! front, `ToUnicodeEx`). Without a layout (tests, another thread on macOS),
+//! the US label.
+//!
+//! Windows registers a shortcut by virtual key, which the layout places on
+//! a key: [`os_shortcut`] gives the virtual key of the physical key stored.
 
 use serde::Serialize;
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
@@ -137,9 +141,108 @@ pub fn layout_char(code: Code) -> Option<String> {
     layout::translate(virtual_key)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows: what the current keyboard layout prints on a letter or
+/// punctuation key (no modifier). From any thread: the layout is the one of
+/// the window in front (Tinydial's own while Settings or the menu are open).
+#[cfg(windows)]
+pub fn layout_char(code: Code) -> Option<String> {
+    windows_layout::printed(scan_code(code)?)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn layout_char(_code: Code) -> Option<String> {
     None
+}
+
+/// The shortcut to register with the OS for `shortcut`, whose key is a
+/// physical key (SPEC §7). Windows' `RegisterHotKey` takes a virtual key,
+/// which the layout places: `tauri-plugin-global-shortcut` turns `KeyA`
+/// into `VK_A`, which AZERTY puts on the key at QWERTY's Q. So the key
+/// stored is replaced by the code of the virtual key that it gives on the
+/// current layout (AZERTY: `KeyQ` → `KeyA`). `None` when that virtual key
+/// has no code (AZERTY's « ! », `VK_OEM_8`): the shortcut cannot be
+/// registered. macOS registers physical keys: unchanged.
+#[cfg(windows)]
+pub fn os_shortcut(shortcut: &Shortcut) -> Option<Shortcut> {
+    let Some(virtual_key) = scan_code(shortcut.key).and_then(windows_layout::virtual_key) else {
+        return Some(*shortcut);
+    };
+    Some(Shortcut::new(Some(shortcut.mods), code_of_virtual_key(virtual_key)?))
+}
+
+#[cfg(not(windows))]
+pub fn os_shortcut(shortcut: &Shortcut) -> Option<Shortcut> {
+    Some(*shortcut)
+}
+
+/// The scan code (set 1, as Windows gives it) of a key whose printed
+/// character depends on the layout: the same keys as [`mac_virtual_key`].
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn scan_code(code: Code) -> Option<u32> {
+    Some(match code {
+        Code::Backquote => 0x29,
+        Code::Minus => 0x0C,
+        Code::Equal => 0x0D,
+        Code::KeyQ => 0x10,
+        Code::KeyW => 0x11,
+        Code::KeyE => 0x12,
+        Code::KeyR => 0x13,
+        Code::KeyT => 0x14,
+        Code::KeyY => 0x15,
+        Code::KeyU => 0x16,
+        Code::KeyI => 0x17,
+        Code::KeyO => 0x18,
+        Code::KeyP => 0x19,
+        Code::BracketLeft => 0x1A,
+        Code::BracketRight => 0x1B,
+        Code::KeyA => 0x1E,
+        Code::KeyS => 0x1F,
+        Code::KeyD => 0x20,
+        Code::KeyF => 0x21,
+        Code::KeyG => 0x22,
+        Code::KeyH => 0x23,
+        Code::KeyJ => 0x24,
+        Code::KeyK => 0x25,
+        Code::KeyL => 0x26,
+        Code::Semicolon => 0x27,
+        Code::Quote => 0x28,
+        Code::Backslash => 0x2B,
+        Code::KeyZ => 0x2C,
+        Code::KeyX => 0x2D,
+        Code::KeyC => 0x2E,
+        Code::KeyV => 0x2F,
+        Code::KeyB => 0x30,
+        Code::KeyN => 0x31,
+        Code::KeyM => 0x32,
+        Code::Comma => 0x33,
+        Code::Period => 0x34,
+        Code::Slash => 0x35,
+        Code::IntlBackslash => 0x56,
+        _ => return None,
+    })
+}
+
+/// The code that `tauri-plugin-global-shortcut` registers as the Windows
+/// virtual key `virtual_key` (the reverse of its table): letters, digits
+/// and the `VK_OEM_…` keys it knows.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn code_of_virtual_key(virtual_key: u16) -> Option<Code> {
+    Some(match virtual_key {
+        0x30..=0x39 => format!("Digit{}", char::from(virtual_key as u8)).parse().ok()?,
+        0x41..=0x5A => format!("Key{}", char::from(virtual_key as u8)).parse().ok()?,
+        0xBA => Code::Semicolon,
+        0xBB => Code::Equal,
+        0xBC => Code::Comma,
+        0xBD => Code::Minus,
+        0xBE => Code::Period,
+        0xBF => Code::Slash,
+        0xC0 => Code::Backquote,
+        0xDB => Code::BracketLeft,
+        0xDC => Code::Backslash,
+        0xDD => Code::BracketRight,
+        0xDE => Code::Quote,
+        _ => return None,
+    })
 }
 
 /// The macOS virtual key code (`kVK_ANSI_…`, Events.h) of a key whose
@@ -264,6 +367,50 @@ mod layout {
     }
 }
 
+#[cfg(windows)]
+mod windows_layout {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MapVirtualKeyExW, ToUnicodeEx, HKL, MAPVK_VSC_TO_VK};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    /// The layout of the window in front: Windows keeps one per thread, and
+    /// only a thread that gets the keyboard follows the user's changes.
+    /// Without a window in front, the calling thread's.
+    fn current() -> HKL {
+        // SAFETY: plain reads; a null window gives thread 0, the caller's.
+        unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) }
+    }
+
+    /// The virtual key of the key at `scan` on the current layout.
+    pub fn virtual_key(scan: u32) -> Option<u16> {
+        // SAFETY: a plain translation, no state.
+        let virtual_key = unsafe { MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, Some(current())) };
+        u16::try_from(virtual_key).ok().filter(|&vk| vk != 0)
+    }
+
+    /// What the current layout prints on the key at `scan`, without
+    /// modifiers. A dead key (AZERTY's « ^ ») gives its spacing character.
+    pub fn printed(scan: u32) -> Option<String> {
+        /// Leaves the keyboard state alone (Windows 10 1607 and up): no dead
+        /// key is kept for the next key the user types.
+        const KEEP_STATE: u32 = 1 << 2;
+        let layout = current();
+        // SAFETY: plain translations; the buffers are sized by the slices.
+        unsafe {
+            let virtual_key = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, Some(layout));
+            if virtual_key == 0 {
+                return None;
+            }
+            let state = [0u8; 256];
+            let mut chars = [0u16; 8];
+            let length = match ToUnicodeEx(virtual_key, scan, &state, &mut chars, KEEP_STATE, Some(layout)) {
+                -1 => 1,
+                n => usize::try_from(n).ok().filter(|&n| n > 0)?,
+            };
+            Some(String::from_utf16_lossy(&chars[..length.min(chars.len())]))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +476,38 @@ mod tests {
         }
         assert_eq!(mac_virtual_key(Code::Digit1), None);
         assert_eq!(mac_virtual_key(Code::ArrowUp), None);
+    }
+
+    #[test]
+    fn windows_knows_the_same_layout_keys() {
+        for code in [Code::KeyA, Code::KeyQ, Code::KeyZ, Code::KeyM, Code::Semicolon, Code::Comma, Code::IntlBackslash, Code::Backquote] {
+            assert_eq!(scan_code(code).is_some(), mac_virtual_key(code).is_some(), "{code:?}");
+        }
+        assert_eq!(scan_code(Code::KeyQ), Some(0x10));
+        assert_eq!(scan_code(Code::KeyA), Some(0x1E));
+        assert_eq!(scan_code(Code::Digit1), None);
+        assert_eq!(scan_code(Code::ArrowUp), None);
+    }
+
+    #[test]
+    fn virtual_keys_go_back_to_the_plugin_codes() {
+        // AZERTY: the key at QWERTY's Q gives VK_A, registered as KeyA.
+        assert_eq!(code_of_virtual_key(0x41), Some(Code::KeyA));
+        assert_eq!(code_of_virtual_key(0x5A), Some(Code::KeyZ));
+        assert_eq!(code_of_virtual_key(0x31), Some(Code::Digit1));
+        assert_eq!(code_of_virtual_key(0xBA), Some(Code::Semicolon));
+        assert_eq!(code_of_virtual_key(0xDE), Some(Code::Quote));
+        // VK_OEM_8 (AZERTY's « ! ») and VK_OEM_102 have no code in the plugin.
+        assert_eq!(code_of_virtual_key(0xDF), None);
+        assert_eq!(code_of_virtual_key(0xE2), None);
+    }
+
+    #[test]
+    fn other_systems_register_the_physical_key() {
+        let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyQ);
+        #[cfg(not(windows))]
+        assert_eq!(os_shortcut(&shortcut), Some(shortcut));
+        #[cfg(windows)]
+        assert_eq!(os_shortcut(&shortcut).map(|s| s.mods), Some(shortcut.mods));
     }
 }

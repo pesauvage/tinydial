@@ -13,12 +13,23 @@ mod player;
 mod settings;
 mod shortcuts;
 mod sonos;
+#[cfg(any(target_os = "macos", windows))]
+mod spotify_cli;
 #[cfg(target_os = "macos")]
 mod spotify_mac;
+#[cfg(windows)]
+mod spotify_win;
+/// The local Spotify app of this OS (SPEC §4 *App Spotify locale*).
+#[cfg(target_os = "macos")]
+use spotify_mac as spotify_app;
+#[cfg(windows)]
+use spotify_win as spotify_app;
 mod system;
 #[cfg(test)]
 mod test_support;
 mod tray;
+#[cfg(windows)]
+mod win_theme;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -45,7 +56,8 @@ const OPEN_SETTINGS_FLAG: &str = "--open-settings";
 
 fn main() {
     sonos::cli::exit_if_requested();
-    #[cfg(target_os = "macos")] spotify_mac::cli::run_if_requested(); // dev tool, exits
+    #[cfg(any(target_os = "macos", windows))]
+    spotify_cli::run_if_requested(); // dev tool, exits
     tauri::Builder::default()
         // A second launch focuses the running instance by opening its settings.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -80,7 +92,8 @@ fn main() {
             settings::init(app);
             let log_path = logging::log_path(&data_dir);
 
-            // The fixed knob until the volume is known (SPEC §6 *Icône*).
+            // The fixed knob until the volume is known (SPEC §6 *Icône*);
+            // Windows' own images replace it in `tray::install`.
             let tray_icon = TrayIconBuilder::with_id("main")
                 .icon(Image::from_bytes(include_bytes!("../icons/tray-36.png"))?)
                 .icon_as_template(true)

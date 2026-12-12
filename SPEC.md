@@ -52,7 +52,8 @@ et il n'est pas affilié à Spotify (ni à Sonos).
   textes : les textes de Tinydial et ceux d'AppKit (« Espace » / « Space ») sont toujours
   dans la même langue, et le réglage par app (Réglages Système → Général → Langue et
   région → Applications) marche. Sous Windows : les langues d'affichage de
-  l'utilisateur (`GetUserPreferredUILanguages`), dans l'ordre.
+  l'utilisateur (`GetUserPreferredUILanguages`, par la crate `windows`), dans l'ordre ;
+  écrit et compilé, à vérifier sur le PC (jalon C).
 - Un seul mécanisme : une table (`messages.rs`) qui donne chaque texte en français et en
   anglais côte à côte ; un texte sans l'une des deux langues ne compile pas. Le journal
   reste en anglais. Les demandes d'autorisation de macOS sont traduites par
@@ -374,12 +375,33 @@ sur macOS, un raccourci global maintenu ne produit **qu'un** `Pressed` puis un
 `Released`, sans aucune répétition de l'OS. Tinydial répète donc lui-même :
 - uniquement pour Volume + et Volume − ;
 - délai et cadence de répétition de l'utilisateur (`NSEvent.keyRepeatDelay` et
-  `keyRepeatInterval` ; mesuré : 500 ms puis ~87 ms) ;
+  `keyRepeatInterval` ; mesuré : 500 ms puis ~87 ms), **jamais plus vite que la cadence
+  par défaut du Mac (12 par seconde, 83 ms)**, sur les deux systèmes (décision de
+  l'utilisateur, C1 sur le PC, 08/12/2026 : les 30 par seconde de Windows étaient trop
+  rapides pour le volume ; « un comportement identique » sur Mac et PC). Les répétitions
+  sont calées sur l'heure prévue, et non sur l'heure réelle du minuteur : le minuteur
+  de Windows, arrondi au tick de 15,6 ms, garde ainsi la cadence moyenne (sans cela,
+  33 ms devenaient 47 ms) ; un minuteur en retard ne rattrape pas en rafale ;
 - arrêt au `Released`, ou dès qu'un modificateur du raccourci est relâché (macOS ne
   signale pas ce relâchement : vérifié à chaque répétition via
   `NSEvent.modifierFlags`), avec un arrêt de sécurité après 10 s ;
 - si l'OS répète lui-même (Windows, à vérifier), les `Pressed` répétés sont ignorés
   pendant que notre répétition tourne.
+- Windows (C1, écrit et compilé, non testé) : le plugin enregistre les raccourcis avec
+  `MOD_NOREPEAT` (un seul `Pressed`) et détecte le relâchement en lisant la touche toutes
+  les 50 ms. Délai et cadence : « Délai de répétition » et « Vitesse de répétition » du
+  clavier (`SPI_GETKEYBOARDDELAY`, 250 ms à 1 s ; `SPI_GETKEYBOARDSPEED`, ~2,5 à 30 par
+  seconde ; par défaut 500 ms puis ~33 ms, soit une cadence ~2,6 fois celle du Mac),
+  relus à chaque appui ; modificateurs lus par `GetAsyncKeyState`.
+  - Testé sur le PC (C1, 08/12/2026) : avec le plafond, 500 ms puis un pas toutes les
+    84 ms en moyenne (76 à 95 ms), arrêt net au relâchement ✅.
+  - **Défaut** : quand la fenêtre au premier plan appartient à une app lancée **en
+    administrateur** (vu avec ATK HUB), Windows cache l'état du clavier à Tinydial
+    (UIPI) : `GetAsyncKeyState` donne 0 pour toutes les touches, le plugin envoie
+    `Released` aussitôt, et la touche maintenue ne fait qu'**un pas**. Le raccourci
+    lui-même marche. Décision de l'utilisateur : corriger après les gestes du PC, en
+    laissant Windows répéter le raccourci (sans `MOD_NOREPEAT`), ce qui vaut pour toute
+    app administrateur.
 
 ### App Spotify locale
 Validé sur macOS par le spike (§9, étape 0). Windows : à valider en tâche C2 (§9).
@@ -419,6 +441,26 @@ Validé sur macOS par le spike (§9, étape 0). Windows : à valider en tâche C
   celui de Spotify dans le mélangeur de Windows (`ISimpleAudioVolume`), distinct du
   curseur interne de Spotify. À vérifier : le comportement de « Précédent » et le cas
   Spotify Connect.
+  - Écrit et compilé en C2 (`spotify_win/`), non testé sur un PC :
+    - Spotify « lancé » = une session SMTC dont l'id d'app contient « Spotify »
+      (`Spotify.exe`, ou l'app du Microsoft Store) ; le lecteur web d'un navigateur n'en
+      est pas une ;
+    - état : `PlaybackStatus` (`Changing` compte comme lecture, `Opened` comme pause) ;
+      titre et artiste : `TryGetMediaPropertiesAsync` ; position : la timeline de SMTC,
+      avancée du temps écoulé depuis sa mise à jour pendant la lecture ;
+    - pas d'URI Spotify : l'exception « même morceau » des règles 4 et 5 (§1) compare
+      titre et artiste ;
+    - volume : toutes les sessions audio des processus `Spotify.exe`, sur toutes les
+      sorties actives ; lecture sur la session qui joue (sinon la première), écriture sur
+      toutes. Écrit tel quel (le défaut N − 1 est celui de l'AppleScript) ;
+    - chaque appel à Windows est borné à 3 s, sérialisé, journalisé avec sa durée ;
+    - erreurs : pas de session SMTC → « Spotify n'est pas lancé » ; le reste (dont
+      l'absence de session dans le mélangeur) → « Spotify ne répond pas », détail dans le
+      log ;
+    - outil `cargo run -- --spotify-cli …`, commun au Mac et à Windows.
+  - À vérifier sur le PC : « Précédent », la session SMTC en Spotify Connect, Spotify
+    ouvert sans rien avoir joué, Spotify fermé, le volume du mélangeur quand Spotify
+    joue sur un autre appareil.
 
 ### Couper le son, lecture aléatoire et répétition
 Choix de l'utilisateur en G1 (03/12/2026). Trois actions à bascule, sans raccourci par
@@ -634,6 +676,13 @@ Pilotage en UPnP/SOAP sur le port 1400, validé par le spike Sonos (§9, étape 
 - **Entrée TV ou entrée ligne** (`x-sonos-htastream:`, `x-rincon-stream:`) : le volume
   fonctionne ; Play/Pause, Suivant et Précédent affichent « Action non disponible sur
   cette source ».
+- **Windows** (C3) : aucune règle de pare-feu, ni dans l'installeur (il faudrait les
+  droits admin, contraires à l'installation par utilisateur du §8) ni au lancement
+  (décision de l'utilisateur, 30/11/2026). Par défaut, le pare-feu de Windows laisse
+  entrer pendant 3 s les réponses directes à une recherche multicast, et les Sonos
+  répondent en moins de 1 s. À vérifier sur le PC : invite ou non au premier lancement.
+  La recherche ignore les erreurs de lecture bénignes de Winsock (`WSAECONNRESET` dû à
+  un ICMP, `WSAEMSGSIZE`) ; tampon de 8 Ko.
 - **Erreurs** :
   - enceinte injoignable (timeout 2 s) : « Sonos injoignable », puis nouvelle
     découverte ;
@@ -670,6 +719,30 @@ Toutes les erreurs sont écrites dans le log (§8).
   WS_EX_TOPMOST | WS_EX_TOOLWINDOW`, affichée en `SW_SHOWNOACTIVATE`, DPI-aware par écran.
   Style Fluent : coins de 8 px, fond presque opaque (le flou acrylique n'est
   probablement pas possible sur une fenêtre en couches : à vérifier en C1).
+  - Écrit et compilé en C1 (`osd/windows.rs`), non testé sur un PC : la bulle est
+    dessinée pixel par pixel (Direct2D et DirectWrite dans un bitmap, posé par
+    `UpdateLayeredWindow` avec son alpha), à la mise à l'échelle de l'écran du curseur
+    (le processus est « per monitor v2 », réglé par Tauri) ;
+  - couleurs des maquettes D1 : fond clair 249/249/249 à 96 % ou sombre 44/44/44 à
+    97 %, filet de 1 px (et filet intérieur blanc à 7 % en sombre), ombre `0 8px 16px`
+    à 14 % (clair) ou 30 % (sombre), calculée en Rust et coupée sous la bulle, texte
+    noir à 85 % / 50 % ou blanc à 92 % / 58 %, orange des erreurs `#FF9500` /
+    `#FF9F0A` ;
+  - clair ou sombre selon « Choisir votre mode Windows » (`SystemUsesLightTheme`, le
+    thème de la barre des tâches et des menus volants, pas celui des apps), relu à
+    chaque affichage ; accent de Windows (`UISettings`) dans ses nuances Fluent :
+    « Dark 1 » sur fond clair, « Light 2 » sur fond sombre ; « Contraste élevé » :
+    couleurs du système, fond opaque, sans ombre ;
+  - polices : Segoe UI Variable Text (Segoe UI sous Windows 10) ; icônes Segoe Fluent
+    Icons (Segoe MDL2 Assets sous Windows 10, mêmes codes) ; texte en niveaux de gris
+    (ClearType ne marche pas sur un fond transparent) ;
+  - les animations sont calculées depuis le temps écoulé et avancées par un minuteur
+    du fil principal (~64 images/s), seulement quand quelque chose bouge ;
+  - **flou acrylique** : l'utilisateur a choisi (30/11/2026) de faire essayer le vrai
+    acrylique de Windows sur le PC. Outil `--osd-acrylic-spike` : fond système de DWM
+    (`DWMSBT_TRANSIENTWINDOW`) sur une fenêtre en couches et sur une fenêtre simple, et
+    acrylique non documenté (`SetWindowCompositionAttribute`). En attendant, fond
+    presque opaque.
 
 ### Affichage
 - Position, sur l'**écran où le système affiche sa propre bulle de volume** (décision de
@@ -683,7 +756,8 @@ Toutes les erreurs sont écrites dans le log (§8).
     6 pt sous la barre des menus sur un écran sans encoche. Une bulle détachée, jamais
     collée à l'encoche ;
   - Windows : en bas au centre, 12 px au-dessus de la barre des tâches (zone de travail),
-    là où Windows 11 affiche son propre volume ;
+    là où Windows 11 affiche son propre volume ; centrée sur la zone de travail, donc
+    au-dessus d'une barre des tâches à gauche ou à droite (Windows 10) aussi ;
   - pas d'affichage garanti au-dessus d'un jeu en plein écran exclusif.
 - Taille :
   - **largeur fixe, la même pour toutes les bulles** : 280 pt par défaut, réglable de
@@ -730,9 +804,11 @@ Toutes les erreurs sont écrites dans le log (§8).
   - comme dans la maquette, toute bulle dont une ligne défile reste le temps du
     défilement (7 s au plus) : c'est aussi le cas d'une bulle de volume dont le nom du
     lecteur est trop long.
-- Animation : entrée en 0,2 s (fondu, 4 pt de descente avec un léger rebond), sortie
+- Animation : entrée en 0,2 s (fondu, 4 pt de descente avec un léger rebond ; sous
+  Windows, 4 px de **montée** depuis la barre des tâches, à valider), sortie
   en fondu de 0,25 s. L'échelle de 0,96 à 1 de la maquette n'est pas appliquée : la vue
-  de verre ignore la transformation de son calque (D4). Avec « réduire les animations » : fondu de
+  de verre ignore la transformation de son calque (D4). Avec « réduire les animations » (Windows : « Effets d'animation » désactivés,
+  `SPI_GETCLIENTAREAANIMATION`) : fondu de
   0,15 s sans mouvement, et **pas de défilement** : après la pause du début, le texte
   s'efface (0,2 s) et réapparaît calé sur sa fin (0,2 s).
 - **Désactivable** dans les Réglages.
@@ -775,7 +851,12 @@ Réglages validés par D4 (macOS 27.2) :
     transparence » ;
 - les textes sont libérés quand la bulle se cache (28 Mo au lieu de 33) ;
 - la mise en page, les hauteurs, la position sous l'encoche et le calcul du défilement
-  sont dans `osd/layout.rs`, indépendants de la plateforme (Windows en C1).
+  sont dans `osd/layout.rs`, indépendants de la plateforme. Métriques Windows (C1),
+  d'après les maquettes : marges de 14 et 16 px, icône de 18 px puis 12 px, donc 220 px
+  de texte à 280 px ; lignes de 18 px (titre 14 px semi-gras) et 16 px (artiste et nom
+  du lecteur en 12 px) ; barre de 4 px ; « 100 % » sur 36 px en 13 px. Sous Windows, les
+  fondus sont un dégradé d'opacité (pas de bandes : le problème du filtre « vibrant »
+  n'existe pas), de mêmes valeurs que les bandes.
 
 ### Quand l'OSD est désactivé
 L'erreur d'une **action ratée** (raccourci, clic du menu) reste visible ailleurs :
@@ -898,6 +979,30 @@ que l'OSD soit activé ou non.
   l'anglais (`CFBundleLocalizations`, l'anglais en `CFBundleDevelopmentRegion`) :
   macOS écrit « Espace » ou « Space » dans les raccourcis, selon la langue de Tinydial
   (§1 *Langues*).
+- Réalisation Windows (C, écrite après la fusion de D2, non testée) : le menu de Tauri
+  (muda) avec les mêmes lignes, que `tray-icon` ouvre au clic gauche ou droit.
+  - Les lignes facultatives (erreur, titre) sont insérées et retirées : le menu de
+    Tauri ne sait pas les cacher. Titre et artiste sur une ligne, « Titre – Artiste » ;
+    pas de sous-titre, donc pas de « Lancez Spotify ou vérifiez le réseau Sonos ». Un
+    menu Win32 ne coupe pas le texte : Tinydial le coupe à 60 caractères (« … »), et double
+    les `&`.
+  - Icônes Segoe Fluent Icons (Segoe MDL2 Assets sous Windows 10) : `MusicNote`,
+    `Speakers`, `Previous`, `Play` / `Pause`, `Next`, `Setting`, `Document`, `Download`,
+    `PowerButton`, `Warning` en orange. Tinydial les dessine à l'échelle de la barre des
+    tâches (16 px à 100 %) et les pose sur le menu lui-même (muda les dessinerait à
+    16 px à toute échelle). Gris comme le texte sur une ligne grisée.
+  - Le menu suit le mode Windows, comme la barre des tâches d'où il s'ouvre : Tinydial
+    force le mode clair ou sombre de ses menus (fonction non documentée de Windows,
+    déjà utilisée par tao), et ses icônes suivent.
+  - Raccourcis écrits par Tinydial après la commande : « Ctrl+Alt+Maj+→ », « Ctrl+Alt+Maj+
+    Espace » (noms de Windows en français, flèches en symboles ; choix de l'utilisateur,
+    C, 01/12/2026). La touche s'écrit comme dans les Réglages (§7 *Raccourcis*) : même
+    lettre selon la disposition du clavier, mêmes noms de touches (une seule liste,
+    choix de l'utilisateur, C, 02/12/2026) ; modificateurs dans l'ordre de Windows
+    (« Win+Ctrl+Alt+Maj+A »). En anglais : « Ctrl+Alt+Shift+→ »,
+    « Ctrl+Alt+Shift+Space ». Réécrits à chaque ouverture du menu.
+  - Pas de ligne de permission : Windows n'en demande pas pour piloter Spotify, et Tinydial
+    n'ajoute pas de règle de pare-feu (§4 *Sonos*).
 - Anglais (D5) : les commandes en majuscules de titre, comme les menus de macOS
   (« Previous », « Play », « Settings… », « Open Log », « Tinydial x.y.z — Check for
   Updates », « Quit », « Allow Tinydial to Control Spotify… », « Allow Local Network
@@ -931,7 +1036,12 @@ que l'OSD soit activé ou non.
 ### Icône
 - macOS : image *template* de 18 pt (PNG de 18 et 36 px dans la même image, pour les
   écrans non Retina et Retina), la molette pleine (`design/tray/tray-2b.svg`).
-- Windows : PNG de 16 px, glyphe foncé et glyphe clair (après la fusion de D2).
+- Windows : les images de `design/tray/volume/` en noir, une bande par taille
+  (`icons/windows-tray/volume-N.png`, 16, 20, 24, 32, 40 et 48 px, de 100 % à 300 %) ;
+  l'app prend la taille de la mise à l'échelle de la barre des tâches, teint le glyphe
+  en blanc sur une barre sombre et en noir sur une claire (mode Windows), et change
+  d'image en direct quand le mode ou l'échelle change. Écrit en C après la fusion de D2,
+  non testé sur un PC.
 - **L'icône montre le volume** (décision de l'utilisateur, 30/11/2026, réalisée en D2) :
   l'aiguille de la molette tourne selon le volume de la cible courante, par crans de
   10 %, et l'arc est un trait plein jusqu'au volume, puis des points pour les crans
@@ -953,7 +1063,9 @@ que l'OSD soit activé ou non.
     dessinée à chaque affichage, l'arc dans la couleur de texte de la barre des menus
     (`labelColor`, même gris que les icônes *template*, mesuré), le triangle en
     `systemOrange`. Elle remplace la pastille monochrome P1 de D1, qui attirait trop peu
-    l'œil (décision de l'utilisateur, D2).
+    l'œil (décision de l'utilisateur, D2). Sous Windows, l'app efface la molette (même
+    cercle que sur macOS) et pose le triangle dans l'orange de la bulle (#FF9F0A sur une
+    barre sombre, #FF9500 sur une claire).
 - Le volume vient du rafraîchissement de l'état ci-dessous.
 
 ### Rafraîchissement de l'état
@@ -964,9 +1076,9 @@ aussi la sourdine, la lecture aléatoire et la répétition (§4) ; une action q
 change met le menu à jour d'après sa réponse.
 - Au démarrage, et après chaque action (la bulle donne déjà l'état : Lecture/Pause
   change tout de suite, le nouveau titre arrive avec celui de la bulle).
-- **À l'ouverture du menu** (`menuNeedsUpdate:` ; un clic sur l'icône sous Windows) :
-  le menu attend la lecture, 200 ms au plus (75 à 86 ms mesurés avec l'app Spotify),
-  et s'ouvre à jour. Au-delà, il s'ouvre avec le dernier état connu et change quand la
+- **À l'ouverture du menu** (`menuNeedsUpdate:` ; sous Windows, l'appui sur le bouton,
+  le menu s'ouvrant au relâchement) : le menu attend la lecture, 200 ms au plus (75 à
+  86 ms mesurés avec l'app Spotify sur le Mac), et s'ouvre à jour. Au-delà, il s'ouvre avec le dernier état connu et change quand la
   lecture revient (sans attente, il changeait ligne par ligne sous les yeux : cible,
   volume, titre, ce qui le faisait clignoter, vu par l'utilisateur en D2).
 - Polling adaptatif, compté depuis la dernière lecture ou action :
@@ -993,6 +1105,12 @@ change met le menu à jour d'après sa réponse.
   au §4 *Sonos* : au **réveil**, et après un **changement de réseau** (adresse IPv4
   globale ou d'une interface, `SCDynamicStore`), 2 s après le dernier changement d'une
   rafale. Le journal ne note les lecteurs qu'à leurs changements.
+- Sous Windows (C, écrit, non testé) : veille et réveil par `WM_POWERBROADCAST`
+  (`PBT_APMSUSPEND`, `PBT_APMRESUMEAUTOMATIC`), verrouillage et changement d'utilisateur
+  par `WTSRegisterSessionNotification`, réseau par `NotifyUnicastIpAddressChange`
+  (adresses IPv4 qui apparaissent ou disparaissent). Windows répète certains de ces
+  messages (deux « reprise » au réveil par l'utilisateur ; verrouillage puis
+  déconnexion de la console au changement d'utilisateur) : Tinydial n'en garde qu'un.
 
 ## 7. Réglages et configuration
 
@@ -1000,9 +1118,14 @@ change met le menu à jour d'après sa réponse.
 Sur macOS, quatre onglets avec icône dans la barre d'outils (Lecteurs, Mode API,
 Raccourcis, Général) ; sous Windows, un volet de navigation à gauche, comme les
 Paramètres de Windows 11. Contrôles natifs imités, couleur d'accent du système transmise
-par Rust.
+par Rust (Windows : `UISettings`, la nuance foncée en clair et la claire en sombre,
+comme la bulle). Sous Windows, la page et sa barre de titre suivent le mode des
+applications, comme les autres fenêtres ; la bulle et le menu suivent le mode Windows.
 - **Lecteurs** :
-  - état de l'app Spotify locale (lancée ou non, permission Automatisation) ;
+  - état de l'app Spotify locale (lancée ou non, permission Automatisation). Sous
+    Windows : lancée si un processus `Spotify.exe` tourne, et pas de ligne
+    Automatisation, ni rien à sa place (pas de permission ; décision du chef de projet,
+    C, 02/12/2026) ;
   - pilotage des Sonos du réseau local (défaut oui), avec la liste des enceintes
     trouvées. Désactivé, l'app ne lance aucune découverte, et macOS ne demande donc pas
     la permission Réseau local.
@@ -1019,7 +1142,11 @@ par Rust.
   - Pendant la capture, **tous les raccourcis actifs sont désenregistrés**, puis
     réenregistrés après.
   - La touche est enregistrée par **code physique** (`KeyboardEvent.code`), ce qui
-    fonctionne aussi en AZERTY.
+    fonctionne aussi en AZERTY. Windows enregistre une touche virtuelle, que la
+    disposition place : Tinydial enregistre celle que donne la touche physique dans la
+    disposition courante (AZERTY : la touche de `KeyQ` s'enregistre comme `KeyA`, et le
+    raccourci se déclenche bien sur la touche marquée A). Une touche de signe sans
+    équivalent connu (« ! » de l'AZERTY) est refusée comme par l'OS (C, 02/12/2026).
   - **Modificateurs** : jusqu'en G2, la combinaison devait contenir **Cmd ou Ctrl** sur
     macOS, **Ctrl, Alt ou Win** sous Windows. **Règle levée** sur les deux (choix de
     l'utilisateur, 05/12/2026 : « c'est au user de faire un bon shortcut », par exemple
@@ -1036,7 +1163,15 @@ par Rust.
   - Détection des conflits entre actions ; erreur affichée si l'OS refuse
     l'enregistrement (raccourci déjà pris), et l'ancien raccourci revient.
   - Les noms des touches suivent la disposition du clavier (AZERTY : la touche
-    physique `KeyQ` s'écrit « A »), dans les Réglages comme dans le menu.
+    physique `KeyQ` s'écrit « A »), dans les Réglages comme dans le menu (macOS :
+    `UCKeyTranslate` ; Windows : `ToUnicodeEx` sur la disposition de la fenêtre au
+    premier plan).
+  - Windows : une seule liste de noms pour les Réglages et le menu (choix de
+    l'utilisateur, C, 02/12/2026) : Maj, Espace, Entrée, Tab, Échap, Retour arrière,
+    Suppr, Inser, Origine, Fin, Pg préc, Pg suiv ; en anglais Shift, Space, Enter,
+    Esc, Backspace, Delete, Insert, Home, End, Page Up, Page Down. Modificateurs dans
+    l'ordre de Windows : « Win + Ctrl + Alt + Maj + A » dans les Réglages,
+    « Win+Ctrl+Alt+Maj+A » dans le menu (choix de l'utilisateur, C, 02/12/2026).
   - Un raccourci gardé par une autre app (⌘Espace de Raycast ou de Spotlight)
     n'arrive jamais au champ : l'autre app s'ouvre, Tinydial perd le focus et la saisie
     s'annule.
@@ -1108,7 +1243,9 @@ commande Tauri `texts` : `{ lang: "fr", texts: { NoPlayer: "Aucun lecteur trouv�
   Réglages affichent « Déplacez Tinydial dans Applications pour activer le lancement au
   démarrage » (problème de translocation).
 - **L'état de l'OS fait foi** (élément d'ouverture `SMAppService` sur macOS, visible
-  dans Réglages Système → Général → Ouverture ; clé `HKCU\…\Run` sur Windows). Au
+  dans Réglages Système → Général → Ouverture ; clé `HKCU\…\Run` sur Windows, chemin
+  entre guillemets, et éteint si l'utilisateur l'a désactivé dans le Gestionnaire des
+  tâches, onglet « Applications de démarrage »). Au
   démarrage, le TOML est réconcilié avec cet état : `launch_at_login` prend la valeur
   de l'OS, sauf s'il est absent et que l'OS dit non (pas encore décidé). Une version
   hors d'Applications (build de dev, app translocée) ne touche pas à la clé.
@@ -1219,6 +1356,14 @@ repeat        = ""
   avertissement SmartScreen apparaît, documenté dans le README.
 - Icône de l'app : la molette sans plaque (`design/logo/logo-2-molette-windows.svg`), en
   `.ico`.
+- WebView2 : bootstrapper téléchargé par l'installeur s'il manque, en silence
+  (`webviewInstallMode`). Installeur en français sur un Windows en français, en anglais
+  sinon.
+- Désinstallation : le modèle NSIS de Tauri retire l'entrée `HKCU\…\Run\Tinydial` ; un
+  crochet (`src-tauri/windows/hooks.nsh`) supprime **toujours** `%APPDATA%\Tinydial\`
+  (config, `token.json`, journaux), sauf lors d'une mise à jour par-dessus (décision de
+  l'utilisateur, 30/11/2026). La case « Supprimer les données de l'application » de
+  Tauri ne vise que les dossiers de WebView2.
 
 ### Releases
 - GitHub Actions sur un tag `v*`, avec les artefacts attachés à la Release GitHub.
@@ -1576,18 +1721,88 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
 
 ### Jalon C — Windows à parité
 *Livrable* : le jalon B sur le PC Windows de l'utilisateur.
-- ⏳ **C1. OSD Windows** (§5) : fenêtre en couches, DPI par écran ; raccourcis et
+- Organisation (décision de l'utilisateur, 30/11/2026) : l'utilisateur n'a pas son PC
+  sous la main, et Rex n'existe pas sous Windows. Le code Windows est donc écrit sur le
+  Mac (compilation contrôlée pour Windows, puis par la CI sur une machine Windows), puis
+  testé et corrigé sur le PC par une session Claude Code que l'utilisateur lance avec un
+  brief rangé dans le dépôt. D2 avance en parallèle sur le Mac.
+- Écriture sur le Mac le 30/11/2026 (branche `milestone-c-windows`, rapport
+  `C-REPORT.md`) : **écrit, compilé, non testé** sur un PC. Contrôles : `cargo check
+  --target x86_64-pc-windows-msvc` (ressources par `llvm-rc` de Homebrew), tests et app
+  liés par `cargo xwin` (SDK de Microsoft, licence acceptée par l'utilisateur), tests
+  exécutés par la CI sur `windows-latest` (nouvelle étape `cargo test`) : 249 tests
+  verts et installeur NSIS construit (run 46454741150). Brief de la
+  session de test du PC : `.claude/windows-test-brief.md` ; résultats attendus dans
+  `.claude/windows-test-results.md`.
+- Langues (02/12/2026, après la fusion de D5 ; décision de l'utilisateur : la branche
+  reste séparée de `dev` jusqu'au test du PC) : tous les textes visibles de Windows
+  viennent de la table de `messages.rs` (menu, erreurs de Spotify, pourcentage de la
+  bulle), dont les 15 noms de touches des raccourcis du menu, en français et en anglais
+  (§6). Le test qui mesure les messages avec la police de la bulle Windows parcourt les
+  deux langues. 303 tests verts sur le Mac ; CI : 293 tests verts sous Windows, installeur
+  produit. À tester sur le PC : la langue lue (journal
+  `language: … (system: …)`), les textes en français, et l'anglais si l'utilisateur
+  accepte d'ajouter puis de retirer une langue d'affichage.
+- Réglages (02/12/2026, après la fusion de D3 ; décision de l'utilisateur : brancher
+  les parties Windows de D3 avant le test du PC) : couleur d'accent (`UISettings`),
+  Spotify lancé (processus `Spotify.exe`), ligne Automatisation masquée (§7) ; noms des
+  touches selon la disposition (`ToUnicodeEx`), dans les Réglages et dans le menu, et
+  raccourcis enregistrés par la touche virtuelle que la touche physique donne dans la
+  disposition courante (§7 *Raccourcis* : sans cela, un raccourci saisi sur la touche A
+  d'un AZERTY se déclenchait sur Q) ; une seule liste de noms de touches, celle des
+  Réglages, et Win en premier (choix de l'utilisateur) ; chemin de la clé `Run` entre
+  guillemets. La barre de titre suit déjà le mode des applications, comme la page
+  (Tauri) : rien à faire. 335 tests verts sur le Mac ; CI : 325 tests verts sous
+  Windows, installeur produit (run 47075131918). À tester sur le PC : la liste
+  « À tester » de D3 (mise en page, hauteur, saisie, AZERTY, lancement au démarrage,
+  mémoire de WebView2, copier-coller, couleur d'accent).
+- Nouveau nom (03/12/2026, après la fusion de F0) : les parties Windows s'appellent
+  Tinydial : classes et titres des fenêtres cachées (`TINYDIAL_OSD`, `TINYDIAL_TRAY`…),
+  `TINYDIAL_OSD_THEME`, clé `Run\Tinydial`, crochet de désinstallation
+  (`%APPDATA%\Tinydial`), installeur `Tinydial_0.1.0_x64-setup.exe` ; aucun message de
+  la bulle affiché sous Windows ne contient le nom. Le brief du PC fait passer de SCVC
+  à Tinydial si SCVC a tourné sur le PC : Tinydial lancé une première fois, SCVC
+  quitté, pour reprendre `%APPDATA%\SCVC` (§7), puis SCVC désinstallé. 343 tests verts
+  sur le Mac ; CI : 333 tests verts sous Windows, installeur
+  `Tinydial_0.1.0_x64-setup.exe` produit (run 47320934021).
+- 🔄 **C1. OSD Windows** (§5) : fenêtre en couches, DPI par écran ; raccourcis et
   répétition (l'OS répète-t-il ?).
-- ⏳ **C2. App Spotify locale, Windows** : spike (SMTC, volume dans le mélangeur,
+  - Écrit : `osd/windows.rs` (bulle Fluent, même mise en page et même défilement que le
+    Mac), `osd/shadow.rs` (ombre, 5 tests), métriques `WINDOWS` et position au-dessus de
+    la barre des tâches dans `osd/layout.rs` (5 tests), répétition aux réglages du
+    clavier de Windows (1 test), `--osd-remote` sous Windows (thème forcé, fond blanc ou
+    noir), outil d'essai `--osd-acrylic-spike`. Test des messages mesurés avec la police
+    de la bulle (Windows, CI).
+  - À tester sur le PC : tout l'affichage, les raccourcis, la répétition, l'acrylique.
+- 🔄 **C2. App Spotify locale, Windows** : spike (SMTC, volume dans le mélangeur,
   « Précédent », Spotify Connect), puis implémentation. Depuis G1 : couper le son
   (`ISimpleAudioVolume::SetMute`), lecture aléatoire et répétition par SMTC, si Spotify
   les accepte (§4 *Couper le son, lecture aléatoire et répétition*) ; lignes à coche du
   menu, et une solution (ou rien) pour le curseur de volume (§6). Largeur du menu : sous
   Windows, « Titre – Artiste » élargit le menu natif ; le couper à une longueur fixe,
   comme sur Mac (§6 *Largeur du menu*).
-- ⏳ **C3. Sonos sous Windows** : découverte et pare-feu.
-- ⏳ **C4. Packaging Windows** : installeur NSIS sur une machine propre, SmartScreen,
+  - Écrit : `spotify_win/` (§4 *App Spotify locale*), branché comme `spotify_mac` dans
+    le contrôleur et le choix de la cible ; `--spotify-cli` commun (`spotify_cli.rs`).
+  - À tester sur le PC : les points inconnus du §4.
+- 🔄 **C3. Sonos sous Windows** : découverte et pare-feu.
+  - Le backend est portable ; erreurs Winsock bénignes ignorées par SSDP ; pas de règle
+    de pare-feu (§4 *Sonos*). À tester sur le PC : invite du pare-feu, cartes réseau
+    multiples.
+- 🔄 **C4. Packaging Windows** : installeur NSIS sur une machine propre, SmartScreen,
   WebView2 ; mesure de la mémoire (§2).
+  - Écrit : WebView2 et langues de l'installeur, suppression des données à la
+    désinstallation (§8).
+  - Après la fusion de D2 (01/12/2026, décision de l'utilisateur : tout tester en une
+    fois sur le PC) : menu Windows avec icônes Segoe Fluent, raccourcis
+    « Ctrl+Alt+Maj+→ », ouverture à jour (`tray/windows.rs`, `tray/windows_menu.rs`,
+    4 tests) ; icône qui montre le volume, triangle orange à la place de la pastille P1
+    (`tray/windows_icon.rs`, 6 tests ; bandes de PNG à la place des 24 anciens PNG) ;
+    veille, réveil, verrouillage et réseau (`system/windows.rs`, 2 tests) ;
+    `--tray-remote` sous Windows (sans `open`). 294 tests verts sur le Mac, 284 sous
+    Windows par la CI (run 46717964245, installeur construit).
+  - À tester sur le PC : installation, SmartScreen, mémoire, désinstallation ; menu
+    (icônes, mode sombre, raccourcis, ouverture à jour), icône du volume et triangle,
+    veille, verrouillage et réseau.
 - ⏳ **C5. Journée d'usage réel** (reportée de B5) : une journée de pilotage au quotidien
   sur le PC Windows de l'utilisateur, problèmes notés et corrigés.
 

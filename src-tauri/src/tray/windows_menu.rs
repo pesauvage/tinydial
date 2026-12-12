@@ -1,0 +1,220 @@
+//! The Windows menu's lines, as data (SPEC §6): where each one is, its
+//! Segoe Fluent icon and the colour of that icon, and how a text is written
+//! in a Win32 menu. Pure, so tested on every OS; used by [`super::windows`].
+
+use super::{MenuSpec, PlayPauseLine};
+
+/// The menu's lines, in their order. The error and the title are there only
+/// when they have something to say (Tauri's menu inserts and removes them);
+/// three separators come after Mute, after Next and after Repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    Error,
+    Track,
+    Player,
+    /// « Son coupé », a check line (G1).
+    Mute,
+    Previous,
+    PlayPause,
+    Next,
+    /// « Lecture aléatoire » and « Répétition », check lines (G1).
+    Shuffle,
+    Repeat,
+    Settings,
+    Log,
+    Updates,
+    Quit,
+}
+
+pub const LINES: [Line; 13] = [
+    Line::Error,
+    Line::Track,
+    Line::Player,
+    Line::Mute,
+    Line::Previous,
+    Line::PlayPause,
+    Line::Next,
+    Line::Shuffle,
+    Line::Repeat,
+    Line::Settings,
+    Line::Log,
+    Line::Updates,
+    Line::Quit,
+];
+
+/// The colour of a line's icon, as its text: Windows greys the text of a
+/// disabled line, not its image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ink {
+    Text,
+    Disabled,
+    /// The orange alert of the error line (SPEC §6).
+    Warning,
+}
+
+// Segoe Fluent Icons (Windows 11) and Segoe MDL2 Assets (Windows 10) share
+// these code points; macOS's SF Symbols in brackets (SPEC §6).
+pub const MUSIC_NOTE: char = '\u{EC4F}'; // music.note
+pub const SPEAKERS: char = '\u{E7F5}'; // hifispeaker
+pub const PREVIOUS: char = '\u{E892}'; // backward.fill
+pub const PLAY: char = '\u{E768}'; // play.fill
+pub const PAUSE: char = '\u{E769}'; // pause.fill
+pub const NEXT: char = '\u{E893}'; // forward.fill
+pub const SETTING: char = '\u{E713}'; // gearshape
+pub const DOCUMENT: char = '\u{E8A5}'; // doc.text
+pub const DOWNLOAD: char = '\u{E896}'; // arrow.down.circle
+pub const POWER: char = '\u{E7E8}'; // power
+pub const WARNING: char = '\u{E7BA}'; // exclamationmark.triangle
+
+/// Win32 menus show no more of a title than this many characters (macOS
+/// cuts it at the menu's width; a Win32 menu grows as wide as its text).
+pub const MAX_CHARS: usize = 60;
+
+/// Whether `line` is in the menu for `spec`.
+pub fn shown(line: Line, spec: &MenuSpec) -> bool {
+    match line {
+        Line::Error => spec.error.is_some(),
+        Line::Track => spec.track.is_some(),
+        _ => true,
+    }
+}
+
+/// The position of `line` in the menu, counting the separators, when the
+/// error and title lines are shown or not.
+pub fn position(line: Line, error: bool, track: bool) -> u32 {
+    let above = u32::from(error) + u32::from(track);
+    match line {
+        Line::Error => 0,
+        Line::Track => u32::from(error),
+        Line::Player => above,
+        Line::Mute => above + 1,
+        // A separator after Mute.
+        Line::Previous => above + 3,
+        Line::PlayPause => above + 4,
+        Line::Next => above + 5,
+        // A separator after Next.
+        Line::Shuffle => above + 7,
+        Line::Repeat => above + 8,
+        // A separator after Repeat.
+        Line::Settings => above + 10,
+        Line::Log => above + 11,
+        Line::Updates => above + 12,
+        Line::Quit => above + 13,
+    }
+}
+
+/// The icon of `line` and its colour; none for the check lines, which show
+/// their check mark (as on macOS, SPEC §6).
+pub fn icon(line: Line, spec: &MenuSpec) -> Option<(char, Ink)> {
+    let command = |enabled| if enabled { Ink::Text } else { Ink::Disabled };
+    Some(match line {
+        Line::Mute | Line::Shuffle | Line::Repeat => return None,
+        Line::Error => (WARNING, Ink::Warning),
+        // Information, not commands: greyed by Windows.
+        Line::Track => (MUSIC_NOTE, Ink::Disabled),
+        Line::Player => (SPEAKERS, Ink::Disabled),
+        Line::Previous => (PREVIOUS, command(spec.previous_enabled)),
+        Line::PlayPause => match spec.play_pause {
+            PlayPauseLine::Play => (PLAY, command(spec.play_pause_enabled)),
+            PlayPauseLine::Pause => (PAUSE, command(spec.play_pause_enabled)),
+        },
+        Line::Next => (NEXT, command(spec.next_enabled)),
+        Line::Settings => (SETTING, Ink::Text),
+        Line::Log => (DOCUMENT, Ink::Text),
+        Line::Updates => (DOWNLOAD, Ink::Text),
+        Line::Quit => (POWER, Ink::Text),
+    })
+}
+
+/// `text` as a Win32 menu shows it as is: `&` doubled (alone, it underlines
+/// the next letter), no tab (it starts the shortcut's column), at most
+/// [`MAX_CHARS`] characters.
+pub fn menu_text(text: &str) -> String {
+    let flat: String = text.chars().map(|c| if c == '\t' || c.is_control() { ' ' } else { c }).collect();
+    let clipped = if flat.chars().count() > MAX_CHARS {
+        let mut cut: String = flat.chars().take(MAX_CHARS - 1).collect();
+        cut.truncate(cut.trim_end().len());
+        cut.push('…');
+        cut
+    } else {
+        flat
+    };
+    clipped.replace('&', "&&")
+}
+
+/// A command and its shortcut, in the shortcut's column.
+pub fn with_shortcut(name: &str, shortcut: Option<&str>) -> String {
+    match shortcut {
+        Some(shortcut) => format!("{name}\t{shortcut}"),
+        None => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tray::{menu_spec, Header, NowPlaying, Transport, TrayView};
+
+    fn playing() -> TrayView {
+        TrayView {
+            header: Header::Target { name: "Spotify".into(), volume: Some(40), muted: false },
+            track: Some(NowPlaying { title: "Titre".into(), artist: None }),
+            transport: Transport::Playing,
+            ..TrayView::default()
+        }
+    }
+
+    #[test]
+    fn positions_follow_the_optional_lines() {
+        assert_eq!(position(Line::Player, false, false), 0);
+        assert_eq!(position(Line::Mute, false, false), 1);
+        assert_eq!(position(Line::Previous, false, false), 3, "after the separator");
+        assert_eq!(position(Line::Quit, false, false), 13);
+        assert_eq!(position(Line::Track, false, true), 0);
+        assert_eq!(position(Line::Player, false, true), 1);
+        assert_eq!(position(Line::Track, true, true), 1);
+        assert_eq!(position(Line::Next, true, true), 7);
+        assert_eq!(position(Line::Settings, true, false), 11);
+        // Every line shown: positions 0 to 15 but the three separators.
+        let all: Vec<u32> = LINES.iter().map(|&line| position(line, true, true)).collect();
+        assert_eq!(all, [0, 1, 2, 3, 5, 6, 7, 9, 10, 12, 13, 14, 15]);
+    }
+
+    #[test]
+    fn the_shown_lines_follow_the_spec() {
+        let spec = menu_spec(&playing());
+        assert!(shown(Line::Track, &spec) && !shown(Line::Error, &spec));
+        let failed = menu_spec(&TrayView { error: Some("Spotify ne répond pas".into()), track: None, ..playing() });
+        assert!(shown(Line::Error, &failed) && !shown(Line::Track, &failed));
+        assert!(LINES[2..].iter().all(|&line| shown(line, &failed)));
+    }
+
+    #[test]
+    fn icons_follow_the_state() {
+        let spec = menu_spec(&playing());
+        assert_eq!(icon(Line::PlayPause, &spec), Some((PAUSE, Ink::Text)));
+        assert_eq!(icon(Line::Next, &spec), Some((NEXT, Ink::Text)));
+        assert_eq!(icon(Line::Player, &spec), Some((SPEAKERS, Ink::Disabled)));
+        let none = menu_spec(&TrayView::default());
+        assert_eq!(icon(Line::PlayPause, &none), Some((PLAY, Ink::Disabled)), "greyed without a player");
+        assert_eq!(icon(Line::Previous, &none), Some((PREVIOUS, Ink::Disabled)));
+        assert_eq!(icon(Line::Quit, &none), Some((POWER, Ink::Text)));
+        assert_eq!(icon(Line::Error, &none), Some((WARNING, Ink::Warning)));
+        for line in [Line::Mute, Line::Shuffle, Line::Repeat] {
+            assert_eq!(icon(line, &spec), None, "{line:?}: its check mark");
+        }
+    }
+
+    #[test]
+    fn menu_texts_are_shown_as_they_are() {
+        assert_eq!(menu_text("Simon & Garfunkel"), "Simon && Garfunkel");
+        assert_eq!(menu_text("Un\ttitre\n"), "Un titre ");
+        let long = "x".repeat(80);
+        let cut = menu_text(&long);
+        assert_eq!(cut.chars().count(), MAX_CHARS);
+        assert!(cut.ends_with('…'));
+        assert_eq!(menu_text(&"é".repeat(MAX_CHARS)), "é".repeat(MAX_CHARS), "characters, not bytes");
+        assert_eq!(with_shortcut("Suivant", Some("Ctrl+Alt+Maj+→")), "Suivant\tCtrl+Alt+Maj+→");
+        assert_eq!(with_shortcut("Suivant", None), "Suivant");
+    }
+}

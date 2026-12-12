@@ -1,5 +1,7 @@
 //! Native on-screen display (OSD, SPEC §5): a capsule at the top centre of
-//! the screen that holds the mouse, just under the notch (or the menu bar).
+//! the screen that holds the mouse, just under the notch (or the menu bar)
+//! on macOS; a Fluent bubble at the bottom centre, above the taskbar, on
+//! Windows.
 //! It never takes focus and lets clicks through. Every bubble has the same
 //! width; a line too long scrolls once instead of widening it. It stays
 //! for its kind's duration ([`visible_for`]) after the last update, then
@@ -11,6 +13,7 @@
 //! main thread; [`show`] takes care of that.
 
 pub mod layout;
+mod shadow;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -29,9 +32,20 @@ use macos as platform;
 #[cfg(target_os = "macos")]
 pub use macos::{remote_appearance, remote_backdrop, remote_menu};
 
-/// Windows OSD (layered window) comes with milestone C (SPEC §9); until
-/// then bubbles are skipped so that the Windows build keeps compiling.
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub mod acrylic_spike;
+#[cfg(windows)]
+use self::windows as platform;
+#[cfg(windows)]
+pub use self::windows::{remote_appearance, remote_backdrop};
+/// The icon font, for the tray menu's icons.
+#[cfg(windows)]
+pub(crate) use self::windows::{first_font, ICON_FONTS};
+
+/// No bubble on other systems (out of scope, SPEC §1).
+#[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
     pub fn show(_content: &super::OsdContent, _style: &super::Style) -> f64 {
         0.0
@@ -177,7 +191,7 @@ pub fn show_always(app: &AppHandle, content: OsdContent) {
 }
 
 /// Shows the bubble with other settings than the config's (`--osd-remote`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn show_with(app: &AppHandle, content: OsdContent, style: Style) {
     display(app, content, style);
 }

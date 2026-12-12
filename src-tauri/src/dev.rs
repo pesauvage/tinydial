@@ -6,12 +6,14 @@
 //!   sliders (SPEC §7, A-1): one preview, or the width from 260 to 400 pt
 //!   then the speed from 20 to 60 pt/s, a notch every 0.8 s, like a slider
 //!   being dragged;
-//! - `tinydial --osd-remote FILE` (macOS): reads commands from FILE (one per
-//!   line, the file is emptied once read) to drive the bubble for screen
-//!   captures; see [`remote`];
-//! - `tinydial --tray-remote FILE` (macOS): reads commands from FILE, like
-//!   `--osd-remote`, to show the tray menu and icon in each of their states
-//!   for screen captures; see [`tray_remote`];
+//! - `tinydial --osd-remote FILE` (macOS and Windows): reads commands from FILE
+//!   (one per line, the file is emptied once read) to drive the bubble for
+//!   screen captures; see [`remote`];
+//! - `tinydial --osd-acrylic-spike` (Windows): three test windows with
+//!   Windows' acrylic blur, for 15 s (`osd::acrylic_spike`);
+//! - `tinydial --tray-remote FILE` (macOS and Windows): reads commands from
+//!   FILE, like `--osd-remote`, to show the tray menu and icon in each of
+//!   their states for screen captures; see [`tray_remote`];
 //! - `tinydial --settings-remote FILE` (macOS): reads commands from FILE, like
 //!   `--osd-remote`, to show the Settings window in each tab, theme and
 //!   layout for screen captures; see [`settings_remote`];
@@ -42,9 +44,11 @@ const DEMO_FLAG: &str = "--osd-demo";
 const RAMP_FLAG: &str = "--osd-ramp";
 const ACTIONS_FLAG: &str = "--dev-actions";
 const PREVIEW_FLAG: &str = "--osd-preview";
-#[cfg(target_os = "macos")]
+#[cfg(windows)]
+const ACRYLIC_FLAG: &str = "--osd-acrylic-spike";
+#[cfg(any(target_os = "macos", windows))]
 const REMOTE_FLAG: &str = "--osd-remote";
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 const TRAY_REMOTE_FLAG: &str = "--tray-remote";
 #[cfg(target_os = "macos")]
 const SETTINGS_REMOTE_FLAG: &str = "--settings-remote";
@@ -76,12 +80,22 @@ pub fn start_if_requested(app: &AppHandle, player: Option<&Player>) {
             preview(&app, &values);
         });
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(windows)]
+    if has(ACRYLIC_FLAG) {
+        let app = app.clone();
+        thread::spawn(move || {
+            thread::sleep(START_AFTER);
+            let _ = app.run_on_main_thread(osd::acrylic_spike::show);
+            thread::sleep(Duration::from_secs(15));
+            let _ = app.run_on_main_thread(osd::acrylic_spike::close);
+        });
+    }
+    #[cfg(any(target_os = "macos", windows))]
     if let Some(path) = std::env::args().skip_while(|arg| arg != REMOTE_FLAG).nth(1) {
         let app = app.clone();
         thread::spawn(move || remote(&app, std::path::Path::new(&path)));
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if let Some(path) = std::env::args().skip_while(|arg| arg != TRAY_REMOTE_FLAG).nth(1) {
         let app = app.clone();
         thread::spawn(move || tray_remote(&app, std::path::Path::new(&path)));
@@ -272,9 +286,10 @@ fn preview(app: &AppHandle, values: &[u16]) {
 /// - `width N`, `speed N`, `player on|off`: the bubble's settings, for this
 ///   run only (the config is not touched); `style config` goes back to it;
 /// - `light`, `dark`, `system`: force the bubble's appearance (to compare);
-/// - `backdrop white|black|IMAGE|none`: a known background under the bubble;
-/// - `menu SECONDS`: a system menu next to the bubble, as a reference.
-#[cfg(target_os = "macos")]
+/// - `backdrop white|black|IMAGE|none`: a known background under the bubble
+///   (Windows: `white`, `black` and `none` only);
+/// - `menu SECONDS` (macOS): a system menu next to the bubble, as a reference.
+#[cfg(any(target_os = "macos", windows))]
 fn remote(app: &AppHandle, path: &std::path::Path) {
     let mut last: Option<OsdContent> = None;
     let mut hold = false;
@@ -362,6 +377,7 @@ fn remote(app: &AppHandle, path: &std::path::Path) {
                     on_main(Box::new(move || osd::remote_backdrop(&kind)));
                     None
                 }
+                #[cfg(target_os = "macos")]
                 "menu" => {
                     let seconds: f64 = rest.parse().unwrap_or(4.0);
                     on_main(Box::new(move || osd::remote_menu(seconds)));
@@ -446,15 +462,16 @@ mod tests {
 ///   the lines cut to the menu's width (G1);
 /// - `error TEXT` or `error none`; `osd on|off` (the warning icon shows on an
 ///   error with the OSD off);
-/// - `open SECONDS`: opens the menu, as a click does, for that long, and
-///   writes the menu's window number and the icon's frame next to FILE
-///   (extension `.out`), for `screencapture`;
-/// - `locate`: writes the icon's frame there, and its image next to FILE
-///   (extension `.png`, the icon even hidden by a menu bar manager), without
-///   opening the menu;
-/// - `drift mute|shuffle|repeat`: switches that check line on screen only,
-///   as the menu once did by itself (the next refresh sets it back).
-#[cfg(target_os = "macos")]
+/// - `open SECONDS` (macOS): opens the menu, as a click does, for that long,
+///   and writes the menu's window number and the icon's frame next to FILE
+///   (extension `.out`), for `screencapture`; on Windows, a click opens it;
+/// - `locate`: writes the icon's frame there (Windows: in physical pixels of
+///   the virtual screen), and on macOS its image next to FILE (extension
+///   `.png`, the icon even hidden by a menu bar manager), without opening
+///   the menu;
+/// - `drift mute|shuffle|repeat` (macOS): switches that check line on screen
+///   only, as the menu once did by itself (the next refresh sets it back).
+#[cfg(any(target_os = "macos", windows))]
 fn tray_remote(app: &AppHandle, path: &std::path::Path) {
     use crate::tray::{self, Header, NowPlaying, Transport, TrayView};
     let target = |volume| Header::Target { name: "Arc Ultra + One (Sonos)".into(), volume, muted: false };
@@ -542,16 +559,24 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
                 "error" => view.error = (rest != "none").then(|| rest.to_owned()),
                 "osd" => osd = rest != "off",
                 "locate" => {
+                    #[cfg(target_os = "macos")]
                     tray::remote_locate_icon(path.with_extension("out"));
+                    #[cfg(windows)]
+                    tray::remote_locate_icon(app, path.with_extension("out"));
                     continue;
                 }
                 "drift" => {
+                    #[cfg(target_os = "macos")]
                     tray::remote_drift(rest.to_owned());
+                    #[cfg(windows)]
+                    warn!("tray remote: `drift` is macOS only");
                     continue;
                 }
                 "open" => {
-                    let report = path.with_extension("out");
-                    tray::remote_open_menu(app, rest.parse().unwrap_or(4.0), report);
+                    #[cfg(target_os = "macos")]
+                    tray::remote_open_menu(app, rest.parse().unwrap_or(4.0), path.with_extension("out"));
+                    #[cfg(windows)]
+                    warn!("tray remote: `open` is macOS only, a click on the icon opens the menu");
                     continue;
                 }
                 _ => {
@@ -567,7 +592,7 @@ fn tray_remote(app: &AppHandle, path: &std::path::Path) {
 }
 
 /// `on`, `off`, or anything else for unknown.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn flag(text: &str) -> Option<bool> {
     match text {
         "on" => Some(true),
