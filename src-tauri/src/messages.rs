@@ -187,7 +187,7 @@ texts! {
         fr: "Spotify ne répond pas",
         en: "Spotify isn't responding",
     }
-    /// The menu's line « Autoriser Tinydial à piloter Spotify… » opens the right
+    /// The menu's line « Autoriser le pilotage de Spotify… » opens the right
     /// page of System Settings (D2).
     SpotifyNotPermitted {
         fr: "Tinydial n'est pas autorisé à piloter Spotify : voir son menu",
@@ -314,19 +314,19 @@ texts! {
     }
     /// Opens System Settings → Privacy & Security → Automation.
     AllowAutomation {
-        fr: "Autoriser Tinydial à piloter Spotify…",
-        en: "Allow Tinydial to Control Spotify…",
+        fr: "Autoriser le pilotage de Spotify…",
+        en: "Allow Spotify Control…",
     }
     /// Opens System Settings → Privacy & Security → Local Network.
     AllowLocalNetwork {
-        fr: "Autoriser l'accès au réseau local…",
-        en: "Allow Local Network Access…",
+        fr: "Autoriser le réseau local…",
+        en: "Allow Local Network…",
     }
     /// The media keys are on, the Accessibility permission is missing (G2):
     /// opens System Settings → Privacy & Security → Accessibility.
     AllowMediaKeys {
-        fr: "Autoriser Tinydial à utiliser les touches média…",
-        en: "Allow Tinydial to Use the Media Keys…",
+        fr: "Autoriser les touches média…",
+        en: "Allow Media Keys…",
     }
     /// Also the bubble after Previous.
     Previous {

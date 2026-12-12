@@ -12,8 +12,8 @@
 //! Menu (choices of the user in D2, after the palette spike):
 //! ```text
 //! ⚠ Erreur : Sonos injoignable              (until the next success, SPEC §5)
-//! ⚠ Autoriser Tinydial à piloter Spotify…   (clickable, when refused)
-//! ⚠ Autoriser l'accès au réseau local…      (clickable, when refused)
+//! ⚠ Autoriser le pilotage de Spotify…       (clickable, when refused)
+//! ⚠ Autoriser le réseau local…              (clickable, when refused)
 //! ♪ Titre                                    (the artist under it)
 //!   Artiste
 //! 🔈 Arc Ultra + One (Sonos) · 45 %
@@ -173,11 +173,11 @@ pub enum PlayPauseLine {
 pub struct MenuSpec {
     /// « Erreur : … », with the orange alert icon.
     pub error: Option<String>,
-    /// « Autoriser Tinydial à piloter Spotify… », clickable.
+    /// « Autoriser le pilotage de Spotify… », clickable.
     pub allow_automation: bool,
-    /// « Autoriser l'accès au réseau local… », clickable.
+    /// « Autoriser le réseau local… », clickable.
     pub allow_local_network: bool,
-    /// « Autoriser Tinydial à utiliser les touches média… », clickable.
+    /// « Autoriser les touches média… », clickable.
     pub allow_media_keys: bool,
     /// Title and artist (the subtitle).
     pub track: Option<NowPlaying>,
