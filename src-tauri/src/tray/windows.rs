@@ -295,7 +295,6 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
     let shuffle = check("shuffle", Text::Shuffle.get())?;
     let repeat = check("repeat", Text::Repeat.get())?;
     let settings = item("settings", Text::Settings.get(), true)?;
-    let log = item("open_log", Text::OpenLog.get(), true)?;
     let updates = item("updates", Text::Updates.get(), true)?;
     let quit = item("quit", Text::Quit.get(), true)?;
     let menu = Menu::with_items(
@@ -312,7 +311,6 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
             &repeat,
             &PredefinedMenuItem::separator(app)?,
             &settings,
-            &log,
             &updates,
             &quit,
         ],
@@ -340,7 +338,6 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
                 }
             }
             "settings" => TrayEvent::Settings,
-            "open_log" => TrayEvent::OpenLog,
             "updates" => TrayEvent::Updates,
             "quit" => TrayEvent::Quit,
             _ => return,

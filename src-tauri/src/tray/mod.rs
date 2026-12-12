@@ -28,7 +28,6 @@
 //!   Répétition
 //! ──────────
 //! ⚙ Réglages…                  ⌘,
-//! ▤ Ouvrir le journal
 //! ⇩ Mises à jour…                         (the version is in Settings, G1)
 //! ⏻ Quitter                    ⌘Q
 //! ```
@@ -307,7 +306,6 @@ pub enum TrayEvent {
     AllowLocalNetwork,
     AllowMediaKeys,
     Settings,
-    OpenLog,
     Updates,
     Quit,
 }

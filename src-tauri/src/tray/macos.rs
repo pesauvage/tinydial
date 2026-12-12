@@ -86,7 +86,6 @@ const TAG_AUTOMATION: isize = 10;
 const TAG_LOCAL_NETWORK: isize = 11;
 const TAG_MEDIA_KEYS: isize = 12;
 const TAG_SETTINGS: isize = 20;
-const TAG_LOG: isize = 21;
 const TAG_UPDATES: isize = 22;
 const TAG_QUIT: isize = 23;
 
@@ -102,7 +101,6 @@ fn event_for(tag: isize) -> Option<TrayEvent> {
         TAG_LOCAL_NETWORK => TrayEvent::AllowLocalNetwork,
         TAG_MEDIA_KEYS => TrayEvent::AllowMediaKeys,
         TAG_SETTINGS => TrayEvent::Settings,
-        TAG_LOG => TrayEvent::OpenLog,
         TAG_UPDATES => TrayEvent::Updates,
         TAG_QUIT => TrayEvent::Quit,
         _ => return None,
@@ -774,7 +772,6 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
         menu.addItem(&items.repeat);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&settings);
-        menu.addItem(&new_item(mtm, Text::OpenLog.get(), "doc.text", Some((TAG_LOG, h))));
         menu.addItem(&new_item(mtm, Text::Updates.get(), "arrow.down.circle", Some((TAG_UPDATES, h))));
         menu.addItem(&quit);
 

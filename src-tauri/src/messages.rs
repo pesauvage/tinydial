@@ -352,6 +352,7 @@ texts! {
         fr: "Réglages…",
         en: "Settings…",
     }
+    /// The link at the bottom of Settings → General (no longer in the menu, D6).
     OpenLog {
         fr: "Ouvrir le journal",
         en: "Open Log",
