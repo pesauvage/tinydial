@@ -156,12 +156,20 @@ pub struct SonosGroup {
     /// The rooms of the group, e.g. « Arc Ultra + One ».
     pub name: String,
     pub state: TransportState,
-    /// `None` when not read: a playing group (rule 1 does not look at its
-    /// source), or a failed read.
+    /// `None` when not read (a playing group while the local app is not
+    /// running: rule 1 then does not look at its source), or a failed read.
     pub source: Option<GroupSource>,
 }
 
 impl SonosGroup {
+    /// Rule 1: playing, unless on the TV or line-in input while the local
+    /// app plays (decision of 12/12/2026: the Arc stays `PLAYING` on the TV
+    /// input with the TV off). A source that was not read does not count as
+    /// an input.
+    fn counts_as_playing(&self, app_playing: bool) -> bool {
+        self.state.is_playing() && !(app_playing && self.source == Some(GroupSource::Input))
+    }
+
     /// Rule 7: paused or stopped, with something Play can resume.
     fn is_resumable(&self) -> bool {
         self.state.is_resumable() && self.source.as_ref().is_some_and(GroupSource::can_resume)
@@ -307,7 +315,11 @@ pub fn select(players: &Players, last: Option<&Target>) -> Option<Selection> {
 
     // 1. A playing Sonos group: the last piloted, else by name. It also wins
     //    when the local app plays on it in Spotify Connect (UPnP is faster).
-    let playing: Vec<&SonosGroup> = players.sonos.iter().filter(|g| g.state.is_playing()).collect();
+    //    A group on the TV or line-in input does not count while the local
+    //    app plays.
+    let app_playing = matches!(players.local_spotify, LocalSpotify::Running { playing: true, .. });
+    let playing: Vec<&SonosGroup> =
+        players.sonos.iter().filter(|g| g.counts_as_playing(app_playing)).collect();
     let last_playing = playing
         .iter()
         .copied()
@@ -317,7 +329,7 @@ pub fn select(players: &Players, last: Option<&Target>) -> Option<Selection> {
     }
 
     // 2. The local Spotify app, playing.
-    if matches!(players.local_spotify, LocalSpotify::Running { playing: true, .. }) {
+    if app_playing {
         return pick(Target::LocalSpotify, Rule::LocalSpotifyPlaying);
     }
 
@@ -541,6 +553,44 @@ mod tests {
             ..Players::default()
         };
         assert_eq!(chosen(&playing, None), (s("R_ARC"), Rule::SonosPlaying));
+    }
+
+    #[test]
+    fn rule_1_tv_and_line_in_inputs_give_way_to_the_playing_app() {
+        let tv = |state| sonos_on("R_ARC", "Arc Ultra", state, GroupSource::Input);
+        let line = |state| sonos_on("R_LINE", "Atelier", state, GroupSource::Input);
+        // The Arc stays PLAYING on the TV input, TV off: the playing app wins,
+        // even when the Arc was the last target.
+        for state in [Playing, Transitioning] {
+            let players = Players { sonos: vec![tv(state), line(state)], local_spotify: PLAYING, ..Players::default() };
+            assert_eq!(chosen(&players, None), (Target::LocalSpotify, Rule::LocalSpotifyPlaying));
+            assert_eq!(chosen(&players, Some(&s("R_ARC"))), (Target::LocalSpotify, Rule::LocalSpotifyPlaying));
+        }
+        // The app not playing, or not running: the input still counts.
+        for app in [RUNNING, LocalSpotify::NotRunning] {
+            let players = Players { sonos: vec![tv(Playing)], local_spotify: app, ..Players::default() };
+            assert_eq!(chosen(&players, None), (s("R_ARC"), Rule::SonosPlaying));
+        }
+        // Another playing group with a real source still wins over the app…
+        for source in [GroupSource::Media, GroupSource::SpotifyConnect(None)] {
+            let players = Players {
+                sonos: vec![tv(Playing), sonos_on("R_ONE", "One", Playing, source)],
+                local_spotify: PLAYING,
+                ..Players::default()
+            };
+            assert_eq!(chosen(&players, Some(&s("R_ARC"))), (s("R_ONE"), Rule::SonosPlaying));
+        }
+        // … and so does a playing group whose source could not be read.
+        let unread = SonosGroup { source: None, ..tv(Playing) };
+        let players = Players { sonos: vec![unread], local_spotify: PLAYING, ..Players::default() };
+        assert_eq!(chosen(&players, None), (s("R_ARC"), Rule::SonosPlaying));
+        // With API mode, a playing API device does not change rule 2.
+        let players = Players {
+            sonos: vec![tv(Playing)],
+            local_spotify: PLAYING,
+            api_devices: vec![api("phone", true, true, false)],
+        };
+        assert_eq!(chosen(&players, None), (Target::LocalSpotify, Rule::LocalSpotifyPlaying));
     }
 
     #[test]

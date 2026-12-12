@@ -460,9 +460,11 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
     }
 
     /// What `select` needs, and nothing more (SPEC §1): each Sonos group's
-    /// transport state (and its source when it is not playing, for rules 5
-    /// and 7), then the local app's player state, unless a Sonos group plays
-    /// (rule 1 wins whatever the app does). Only when the app is paused and a
+    /// transport state and its source (for rules 5 and 7 when it is not
+    /// playing; for rule 1 when it plays and the local app runs, as a TV or
+    /// line-in input gives way to the playing app), then the local app's
+    /// player state, unless a Sonos group plays on another source (rule 1
+    /// wins whatever the app does). Only when the app is paused and a
     /// paused group is on Spotify Connect, the tracks of both, for the
     /// same-device exception of rules 4 and 5 ([`Self::read_connect_tracks`]).
     /// An old topology is not re-read here, where it would delay the action,
@@ -495,6 +497,7 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
             && self.topology_at.is_none_or(|at| at.elapsed() > TOPOLOGY_MAX_AGE);
         // Paused groups on Spotify Connect: (index in `players.sonos`, group).
         let mut connect = Vec::new();
+        let app_running = self.spotify.is_running();
         if let Some(sonos) = self.sonos.as_mut() {
             for group in sonos.groups() {
                 let name = group.name();
@@ -537,14 +540,15 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
                     }
                 };
                 let playing = state.is_playing();
-                // Rules 5 and 7 only look at the source of groups not playing.
-                let source = if playing { None } else { sonos.source(&group).ok() };
+                // Rules 5 and 7 look at the source of groups not playing; rule
+                // 1 at that of playing groups only when the app may play.
+                let source = if playing && !app_running { None } else { sonos.source(&group).ok() };
                 parts.push(match &source {
                     Some(source) => format!("{name} {state:?} ({source:?})"),
                     None => format!("{name} {state:?}"),
                 });
                 let source = source.as_ref().map(group_source);
-                if matches!(source, Some(GroupSource::SpotifyConnect(_))) {
+                if !playing && matches!(source, Some(GroupSource::SpotifyConnect(_))) {
                     connect.push((snapshot.players.sonos.len(), group.clone()));
                 }
                 snapshot.players.sonos.push(SonosGroup {
@@ -555,9 +559,15 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
                 });
             }
         }
-        let sonos_playing = snapshot.players.sonos.iter().any(|g| g.state.is_playing());
+        // A group playing on the TV or line-in input gives way to the app
+        // if it plays: its state must be read.
+        let sonos_playing = snapshot
+            .players
+            .sonos
+            .iter()
+            .any(|g| g.state.is_playing() && g.source != Some(GroupSource::Input));
         let mut app_paused = false;
-        snapshot.players.local_spotify = if !self.spotify.is_running() {
+        snapshot.players.local_spotify = if !app_running {
             parts.push("Spotify not running".into());
             LocalSpotify::NotRunning
         } else if sonos_playing {
@@ -1324,18 +1334,47 @@ mod tests {
         let mut h = Harness::new(spotify, Some(arc_playing()));
         h.executor.topology_at = Some(Instant::now());
         let s = only_snapshot(h.run(Command::Snapshot(SnapshotPurpose::Action)));
-        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC"]);
+        // The app runs: the source tells whether the group gives way to it.
+        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC", "sonos source RINCON_ARC"]);
         assert_eq!(
             s.players.sonos,
             [SonosGroup {
                 coordinator: ARC.into(),
                 name: "Arc Ultra + One".into(),
                 state: TransportState::Playing,
-                source: None,
+                source: Some(GroupSource::Media),
             }]
         );
         assert_eq!(s.names, [(ARC.to_owned(), "Arc Ultra + One".to_owned())]);
         assert_eq!(s.players.local_spotify, LocalSpotify::Running { playing: false, track: None });
+    }
+
+    #[test]
+    fn snapshot_skips_the_source_of_a_playing_group_without_the_app() {
+        let mut h = Harness::new(FakeSpotify::default(), Some(arc_playing()));
+        h.executor.topology_at = Some(Instant::now());
+        let s = only_snapshot(h.run(Command::Snapshot(SnapshotPurpose::Action)));
+        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC"]);
+        assert_eq!(s.players.sonos[0].source, None);
+        assert_eq!(s.players.local_spotify, LocalSpotify::NotRunning);
+    }
+
+    #[test]
+    fn snapshot_reads_the_app_when_only_an_input_plays() {
+        use crate::control::target::Rule;
+        // The Arc stays PLAYING on the TV input, TV off (decision of 12/12/2026).
+        for input in [Source::Tv, Source::LineIn] {
+            let sonos = FakeSonos { groups: vec![group(ARC, &["Arc Ultra"], Ts::Playing, input)], ..FakeSonos::default() };
+            let spotify = FakeSpotify { running: true, playing: true, ..FakeSpotify::default() };
+            let mut h = Harness::new(spotify, Some(sonos));
+            h.executor.topology_at = Some(Instant::now());
+            let s = only_snapshot(h.run(Command::Snapshot(SnapshotPurpose::Action)));
+            assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC", "sonos source RINCON_ARC", "spotify playing"]);
+            assert_eq!(s.players.sonos[0].source, Some(GroupSource::Input));
+            assert_eq!(s.players.local_spotify, LocalSpotify::Running { playing: true, track: None });
+            let chosen = crate::control::target::select(&s.players, Some(&arc())).unwrap();
+            assert_eq!((chosen.target, chosen.rule), (Target::LocalSpotify, Rule::LocalSpotifyPlaying));
+        }
     }
 
     #[test]
