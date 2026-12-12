@@ -51,13 +51,13 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject, GetMonitorInfoW, GetSysColor,
     MonitorFromPoint, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
     COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, DIB_RGB_COLORS, HBITMAP, HBRUSH, HDC, HGDIOBJ,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, SYS_COLOR_INDEX,
+    MONITORINFO, MONITOR_DEFAULTTOPRIMARY, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, KillTimer, RegisterClassExW, SetLayeredWindowAttributes,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, RegisterClassExW, SetLayeredWindowAttributes,
     SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW, UpdateLayeredWindow, HTTRANSPARENT, HWND_TOPMOST,
     LWA_ALPHA, MA_NOACTIVATE, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WM_DPICHANGED,
@@ -250,7 +250,7 @@ impl Placement {
     /// At the bottom centre of the screen that holds the mouse, above the
     /// taskbar ([`layout::windows_origin`]), at that screen's DPI.
     fn current(width: f64, height: f64, shadow: &ShadowSpec) -> Self {
-        let (work, scale) = cursor_screen();
+        let (work, scale) = bubble_screen();
         let px = |v: f64| (v * scale).round() as i32;
         let bubble = (px(width), px(height));
         let (x, y) = layout::windows_origin(work, bubble.0, bubble.1, px(layout::WINDOWS_BOTTOM_MARGIN));
@@ -265,12 +265,12 @@ impl Placement {
     }
 }
 
-/// The work area (the screen without the taskbar) of the screen that holds
-/// the mouse, and its scale.
-pub(super) fn cursor_screen() -> (ScreenRect, f64) {
-    let mut cursor = POINT::default();
-    let _ = unsafe { GetCursorPos(&mut cursor) };
-    let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
+/// The work area (the screen without the taskbar) of the primary screen, and
+/// its scale: Windows 11 shows its own volume bubble there, whatever the
+/// mouse and the active window (seen in C, SPEC §5, D6). The primary screen
+/// holds (0, 0).
+pub(super) fn bubble_screen() -> (ScreenRect, f64) {
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let work = if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
         info.rcWork
@@ -1259,7 +1259,7 @@ fn backdrop_window(color: u32) -> WinResult<HWND> {
         ..Default::default()
     };
     unsafe { RegisterClassExW(&class) };
-    let (work, scale) = cursor_screen();
+    let (work, scale) = bubble_screen();
     let (width, height) = ((1000.0 * scale) as i32, (200.0 * scale) as i32);
     let x = work.left + (work.right - work.left - width) / 2;
     let y = work.bottom - height;

@@ -73,7 +73,7 @@ thread_local! {
 
 /// Shows the test windows (main thread).
 pub fn show() {
-    let (work, scale) = super::windows::cursor_screen();
+    let (work, scale) = super::windows::bubble_screen();
     let px = |v: f64| (v * scale).round() as i32;
     let (width, height) = (px(280.0), px(WINDOWS.heights[1]));
     let mut bottom = work.bottom - px(layout::WINDOWS_BOTTOM_MARGIN);

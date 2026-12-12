@@ -21,7 +21,7 @@ use objc2::runtime::AnyObject;
 use objc2::{msg_send, AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBackingStoreType, NSColor, NSEvent, NSFont,
+    NSBackingStoreType, NSColor, NSFont,
     NSFontAttributeName, NSGlassEffectView, NSGlassEffectViewStyle, NSImage, NSImageAlignment,
     NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode,
     NSAttributedStringNSExtendedStringDrawing, NSMenu, NSMenuItem, NSPanel, NSScreen,
@@ -783,15 +783,14 @@ fn reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-/// Top centre of the screen that contains the mouse, 6 pt under the notch,
-/// or under the menu bar without one ([`layout::macos_top_offset`]).
+/// Top centre of the screen where macOS shows its own volume bubble, 6 pt
+/// under the notch, or under the menu bar without one
+/// ([`layout::macos_top_offset`]). That screen is `NSScreen.mainScreen`: the
+/// screen of the window that receives keyboard events, whichever app owns
+/// it, and on the Desktop the screen last clicked; not the mouse's (SPEC §5,
+/// D6). Tinydial, never active itself, still reads it live.
 fn bubble_frame(width: f64, height: f64, mtm: MainThreadMarker) -> NSRect {
-    let mouse = NSEvent::mouseLocation();
-    let screens = NSScreen::screens(mtm);
-    let screen = screens
-        .iter()
-        .find(|s| contains(s.frame(), mouse))
-        .or_else(|| NSScreen::mainScreen(mtm));
+    let screen = NSScreen::mainScreen(mtm).or_else(|| NSScreen::screens(mtm).firstObject());
     let Some(screen) = screen else {
         return NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height));
     };
@@ -808,13 +807,6 @@ fn bubble_frame(width: f64, height: f64, mtm: MainThreadMarker) -> NSRect {
         ),
         NSSize::new(width, height),
     )
-}
-
-fn contains(rect: NSRect, p: NSPoint) -> bool {
-    p.x >= rect.origin.x
-        && p.x < rect.origin.x + rect.size.width
-        && p.y >= rect.origin.y
-        && p.y < rect.origin.y + rect.size.height
 }
 
 fn symbol(name: &str) -> Option<Retained<NSImage>> {
