@@ -795,6 +795,10 @@ fn bubble_frame(width: f64, height: f64, mtm: MainThreadMarker) -> NSRect {
         return NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height));
     };
     let frame = screen.frame();
+    debug!(
+        "osd: on the screen at ({:.0}, {:.0}), {:.0}×{:.0}",
+        frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
+    );
     let top = frame.origin.y + frame.size.height;
     let notch = screen.safeAreaInsets().top;
     let visible = screen.visibleFrame();
