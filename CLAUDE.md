@@ -37,7 +37,7 @@ n'existe pas.
 - Outil du tray : `cargo run -- --tray-remote FICHIER` (macOS) : le menu et l'icône dans
   des états simulés (`view noplayer`, `view connect`, `volume 30`, `error …`, `osd off`),
   `drift mute` (inverse une coche dans AppKit seulement), `locate` (position de l'icône,
-  et son image dans `FICHIER.png` : le gestionnaire de barre des menus de l'utilisateur
+  taille du menu sans l'ouvrir, et son image dans `FICHIER.png` : le gestionnaire de barre des menus de l'utilisateur
   la cache à `screencapture`) et `open SECONDES`, qui ouvre le menu et donne son cadre
   pour `screencapture -R`. **Un menu ouvert prend la souris et le clavier** : prévenir
   l'utilisateur et attendre son accord avant tout `open`.
