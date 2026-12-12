@@ -544,7 +544,8 @@ Pilotage en UPnP/SOAP sur le port 1400, validé par le spike Sonos (§9, étape 
 
 - **Découverte** :
   - SSDP (`urn:schemas-upnp-org:device:ZonePlayer:1`) au démarrage, au réveil, après un
-    changement de réseau, et quand une enceinte connue ne répond plus ;
+    changement de réseau, et quand une enceinte connue ne répond plus. Pendant la veille,
+    rien ne part : le réveil relance la découverte (§6 *Rafraîchissement de l'état*) ;
   - une découverte qui ne trouve **aucune enceinte** est relancée après 5, 15 puis 60 s,
     puis plus avant le prochain déclencheur (décision de l'utilisateur, 29/11/2026, après
     le test B5 : l'invite du coupe-feu, encore ouverte, avait bloqué les réponses). Cela
@@ -919,6 +920,11 @@ change met le menu à jour d'après sa réponse.
   - **suspendu** pendant la veille et le verrouillage de session (y compris le
     changement d'utilisateur), avec une lecture immédiate au réveil et au
     déverrouillage.
+  - Pendant la veille, les changements de réseau et les nouveaux essais de découverte
+    attendent aussi le réveil, qui relance l'une et l'autre. En effet, Power Nap
+    réveille le Mac par moments sans signaler de réveil : avant, chacun de ces réveils
+    partiels relançait la découverte et la lecture des lecteurs (vu le 08/12/2026, choix
+    de l'utilisateur : les ignorer).
 - À chaque rafraîchissement (ouverture du menu comprise), les trois lignes à coche
   (Son coupé, Lecture aléatoire, Répétition) sont comparées à l'état voulu et remises en
   ordre, avec un avertissement dans le journal. Le 07/12/2026, « Son coupé » s'est
@@ -1642,10 +1648,36 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     l'ouverture (le menu changeait ligne par ligne) : corrigé, le menu attend sa
     lecture (§6), puis réessayé : OK.
   - Non testé ici : macOS 26 (images des lignes), écran non Retina, Windows.
-  - **À tester chez l'utilisateur** (Sonos) : menu et icône pendant la lecture sur le
-    groupe, volume changé depuis l'app Sonos (icône à jour en 15 s au plus), entrée TV
-    (commandes grisées), réveil après veille (Sonos retrouvées), changement de réseau
-    (Wi-Fi coupé puis rallumé : découverte 2 s après), permission Réseau local.
+  - **Essayé chez l'utilisateur avec les Sonos** (Arc Ultra et One, du 05 au 08/12/2026,
+    branche `sonos-checks`, rapport `SONOS-REPORT.md`). Tout est conforme :
+    - menu et icône pendant la lecture, sur une enceinte puis sur le groupe « Arc Ultra +
+      One » : titre, lecteur, volume, curseur et coches justes ;
+    - volume changé hors de Tinydial (comme le ferait l'app Sonos) : lu au relevé
+      suivant, 1,4 s après ;
+    - entrée TV : Précédent, Lecture, Suivant, Lecture aléatoire et Répétition grisés ;
+    - **Wi-Fi coupé puis rallumé** (08/12, version de `f38fd3a`, geste de l'utilisateur
+      dans le Centre de contrôle) :
+      - à la coupure, découverte 2,0 s après, en échec (« Network is unreachable »).
+        Les groupes connus sont gardés, sans ligne « Erreur : » ni triangle ;
+      - au retour, découverte **2,0 s après le dernier changement** : Sonos retrouvées
+        en 27 ms par l'enceinte connue, puis lecteurs relus ;
+    - **veille du Mac** (08/12) :
+      - au réveil, la découverte part dans la même milliseconde et retrouve les Sonos en
+        385 ms. Les lecteurs sont relus 0,6 s après le réveil ;
+      - au déverrouillage, relecture immédiate ;
+      - aucun relevé périodique pendant la veille. Mais pendant les réveils partiels du
+        Mac (Power Nap), chaque changement de réseau relançait la découverte et la
+        lecture des lecteurs, sans effet visible. Choix de l'utilisateur (08/12) : les
+        ignorer. Ces changements de réseau et les nouveaux essais de découverte
+        attendent maintenant le réveil (§6), commit `44cf021`, avec un test du
+        contrôleur (348 tests) ;
+      - vérifié le 12/12 avec cette version installée, sur une veille de 2 min 22 s :
+        deux réveils partiels (4 puis 5 changements de réseau) sans découverte ni
+        lecture. Au réveil, Sonos retrouvées en 342 ms ;
+    - redémarrage du Mac (05/12) : relance à l'ouverture de session, Sonos trouvées au
+      3e essai (après 5 puis 15 s) ;
+    - permission Réseau local : accordée sans invite visible, la découverte trouve les
+      Sonos.
 - ✅ **D5. Langues** (§1 *Langues*), avant D3 : tous les textes visibles (bulle, menu,
   messages d'erreur, journal exclu) dans un seul mécanisme de traduction, français et
   anglais ; langue lue au lancement (macOS : langues préférées ; Windows : langue de
@@ -1835,8 +1867,8 @@ les choix de l'utilisateur, notés ici avant le code.
     ⌃⌥S, 14 appuis jusqu'à 8 par seconde, alternent sans erreur ; Répétition par le menu,
     oui puis non. État final : aléatoire activé, répétition désactivée (comme avant) ;
     volume laissé à 38 % (choix de l'utilisateur). Rapport : `G1-REPORT.md`.
-  - **Essais Sonos** (05/12/2026, Arc Ultra et One, branche `sonos-checks`, version de
-    `dev` installée ; rapport `SONOS-REPORT.md`) :
+  - **Essais Sonos** (du 05 au 08/12/2026, Arc Ultra et One, branche `sonos-checks`,
+    version de `dev` installée, puis celle de la branche ; rapport `SONOS-REPORT.md`) :
     - sourdine de groupe : `SetGroupMute` sur le coordinateur, relue juste ; un membre
       répond 701. Volume ± pendant la sourdine la lève (`SetGroupMute(0)` avant le
       snapshot), aussi au milieu d'une rafale. Groupe « Arc Ultra + One » : les deux
@@ -1866,7 +1898,14 @@ les choix de l'utilisateur, notés ici avant le code.
       sur une radio ; Précédent sur une radio → « Action non disponible sur cette
       source » (commit `29411a5`, test avec un faux serveur à plusieurs réponses) ;
       libellé « SetPlayMode refused (UPnP 712) » dans le journal ; lecture automatique
-      de Spotify : limite connue (§4, README, commit `a038044`).
+      de Spotify : limite connue (§4, README, commit `a038044`) ;
+    - **Précédent sur une radio**, essayé le 08/12 avec la version de `f38fd3a`, sur
+      l'Arc Ultra (Sonos Radio), par la touche ⌃⌥⌘← : position au-delà de 3 s, donc
+      `Seek`, qui répond 701. Bulle « Action non disponible sur cette source » 84 ms
+      après la touche, vue par l'utilisateur. Journal : « Seek refused (UPnP 701) on a
+      Stream source ». Le cas `Previous`, sous 3 s, n'est couvert que par le test ;
+    - Sonos remises en état le 08/12, au choix de l'utilisateur : deux groupes séparés
+      (leur état normal), Arc Ultra à 32 % et One à 12 %, mode `NORMAL`, sans sourdine.
 - ⏳ **G2. Touches média du clavier** (⏯, ⏭, ⏮, et peut-être les touches de volume) :
   faisabilité sur macOS (event tap et permission Accessibilité, ou autre voie) et
   Windows, choix de l'utilisateur (quelles touches, réglage activé ou non par défaut,
