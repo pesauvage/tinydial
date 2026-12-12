@@ -4,12 +4,16 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
+#[cfg(any(windows, test))]
+mod windows_messages;
 
 /// A change of the system's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub enum SystemEvent {
-    /// The Mac is going to sleep.
+    /// The computer is going to sleep.
     Sleep,
     /// It woke up.
     Wake,
@@ -22,11 +26,12 @@ pub enum SystemEvent {
 }
 
 /// Calls `on_event` for each system event, on the main thread, for the
-/// app's lifetime. Call once, on the main thread. Windows: comes with the
-/// jalon C merge (nothing is watched yet).
+/// app's lifetime. Call once, on the main thread.
 pub fn watch(on_event: impl Fn(SystemEvent) + 'static) {
     #[cfg(target_os = "macos")]
     macos::watch(Box::new(on_event));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    windows::watch(Box::new(on_event));
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = on_event;
 }

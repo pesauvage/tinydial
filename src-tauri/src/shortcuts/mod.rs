@@ -409,16 +409,22 @@ impl ShortcutManager {
             .into_iter()
             .map(|(action, planned)| {
                 let status = match planned {
-                    Ok(shortcut) => {
-                        let dispatcher = Arc::clone(&self.dispatcher);
-                        let registered = global.on_shortcut(shortcut, move |_app, shortcut, event| {
-                            dispatcher.on_key(action, shortcut.mods, event.state);
-                        });
-                        match registered {
-                            Ok(()) => Status::Registered,
-                            Err(e) => Status::Refused(e.to_string()),
+                    Ok(shortcut) => match label::os_shortcut(&shortcut) {
+                        Some(os_shortcut) => {
+                            if os_shortcut.key != shortcut.key {
+                                info!("shortcut {action}: key {} gives {} on this keyboard layout", shortcut.key, os_shortcut.key);
+                            }
+                            let dispatcher = Arc::clone(&self.dispatcher);
+                            let registered = global.on_shortcut(os_shortcut, move |_app, shortcut, event| {
+                                dispatcher.on_key(action, shortcut.mods, event.state);
+                            });
+                            match registered {
+                                Ok(()) => Status::Registered,
+                                Err(e) => Status::Refused(e.to_string()),
+                            }
                         }
-                    }
+                        None => Status::Refused(format!("no virtual key for {} on this keyboard layout", shortcut.key)),
+                    },
                     Err(status) => status,
                 };
                 let text = action.shortcut_text(shortcuts).to_owned();

@@ -2,16 +2,26 @@
 //!
 //! A held global shortcut gives one `Pressed` then one `Released`, without
 //! any repeat from the OS: macOS does not repeat hot keys, and the plugin
-//! registers Windows hot keys with `MOD_NOREPEAT`. Tinydial therefore repeats
-//! Volume ± itself, with the user's keyboard delay and rate, until:
+//! registers Windows hot keys with `MOD_NOREPEAT` (it then polls the key
+//! every 50 ms to report its release). Tinydial therefore repeats Volume ±
+//! itself, with the user's keyboard delay and rate (never faster than
+//! [`FASTEST`]), until:
 //! - the shortcut is released;
-//! - one of its modifiers is released (macOS does not report it: checked
+//! - one of its modifiers is released (neither OS reports it: checked
 //!   before each repeat);
 //! - another shortcut is pressed;
 //! - or 10 s have passed (safety stop, in case a release is lost).
 //!
 //! A `Pressed` for the held action while its repeat runs is an OS repeat and
 //! is ignored.
+//!
+//! Windows hides the key state from Tinydial when an elevated window has the
+//! focus (UIPI: `GetAsyncKeyState` reads 0 for every key): the plugin then
+//! reports the release at once, and passes Windows' own repeats as new
+//! presses (patched `global-hotkey`, see `vendor/`). A press whose modifiers
+//! read as released is such a press: no timer then, the OS repeats drive the
+//! volume, never faster than [`FASTEST`]; for the other actions, a held key
+//! counts once.
 //!
 //! [`Repeater`] holds the logic with time passed in, for the tests;
 //! [`Dispatcher`] runs it, with one timer thread per hold.
@@ -29,6 +39,13 @@ use super::{Action, ActionEvent, KeyState};
 pub const MAX_HOLD: Duration = Duration::from_secs(10);
 /// Floor for the repeat interval, so that a zero setting cannot spin.
 const MIN_INTERVAL: Duration = Duration::from_millis(30);
+/// The volume never repeats faster than this, whatever the keyboard
+/// settings: the Mac's default rate (12 a second), so that both systems
+/// behave the same. Windows' default (30 a second) was too fast for the
+/// volume (user, C1 on the PC).
+pub const FASTEST: Duration = Duration::from_micros(83_333);
+/// Margin for the jitter of Windows' repeats, when they drive the volume.
+const JITTER: Duration = Duration::from_millis(10);
 
 /// Delay before the first repeat, then interval between repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,9 +63,29 @@ impl RepeatTiming {
     }
 
     /// The user's keyboard settings (System Settings → Keyboard on macOS:
-    /// `NSEvent.keyRepeatDelay` and `keyRepeatInterval`).
+    /// `NSEvent.keyRepeatDelay` and `keyRepeatInterval`; Control Panel →
+    /// Keyboard on Windows).
+    /// Capped at [`FASTEST`].
     pub fn current() -> Self {
-        platform::timing()
+        platform::timing().capped()
+    }
+
+    /// The same, never faster than [`FASTEST`].
+    pub fn capped(self) -> Self {
+        Self {
+            interval: self.interval.max(FASTEST),
+            ..self
+        }
+    }
+
+    /// Windows' « Repeat delay » (0–3: 250 ms to 1 s, `SPI_GETKEYBOARDDELAY`)
+    /// and « Repeat rate » (0–31: about 2.5 to 30 repeats a second,
+    /// `SPI_GETKEYBOARDSPEED`), as documented.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn from_windows_settings(delay: u32, speed: u32) -> Self {
+        let delay = Duration::from_millis(250 * (u64::from(delay.min(3)) + 1));
+        let per_second = 2.5 + f64::from(speed.min(31)) * (30.0 - 2.5) / 31.0;
+        Self::new(delay, Duration::from_secs_f64(1.0 / per_second))
     }
 }
 
@@ -102,11 +139,28 @@ struct Hold {
     interval: Duration,
 }
 
+/// The last press read with the key state hidden.
+#[derive(Debug)]
+struct Hidden {
+    action: Action,
+    /// The last press, passed on or not.
+    pressed: Instant,
+    /// The last press passed on.
+    passed: Instant,
+}
+
 /// The repeat logic, without threads or clocks.
 #[derive(Debug, Default)]
 pub struct Repeater {
     hold: Option<Hold>,
     last_id: u64,
+    hidden: Option<Hidden>,
+}
+
+/// Whether the key state is hidden from Tinydial: a shortcut with modifiers
+/// was just pressed, and none of them reads as held.
+pub fn key_state_hidden(modifiers: Modifiers, held: Option<Modifiers>) -> bool {
+    !modifiers.is_empty() && held.is_some_and(|held| !held.intersects(modifiers))
 }
 
 impl Repeater {
@@ -122,6 +176,7 @@ impl Repeater {
     ) -> Decision {
         match state {
             ShortcutState::Pressed => {
+                self.hidden = None;
                 if self.hold.as_ref().is_some_and(|hold| hold.action == action) {
                     return Decision::Ignore;
                 }
@@ -150,6 +205,31 @@ impl Repeater {
         }
     }
 
+    /// A press read with the key state hidden: Windows' repeats come as
+    /// presses, and no release tells when the key goes up. The volume passes
+    /// at most every [`FASTEST`] (less a margin for the jitter of the OS
+    /// repeats); another action passes only after a gap longer than the
+    /// keyboard delay, so that a held key counts once.
+    pub fn on_hidden_press(&mut self, action: Action, now: Instant, timing: RepeatTiming) -> Decision {
+        self.hold = None;
+        let previous = self.hidden.take().filter(|hidden| hidden.action == action);
+        let passes = match &previous {
+            None => true,
+            Some(hidden) if action.repeats() => now.saturating_duration_since(hidden.passed) + JITTER >= FASTEST,
+            Some(hidden) => now.saturating_duration_since(hidden.pressed) > timing.delay + JITTER * 10,
+        };
+        self.hidden = Some(Hidden {
+            action,
+            pressed: now,
+            passed: if passes { now } else { previous.map_or(now, |hidden| hidden.passed) },
+        });
+        if passes {
+            Decision::Forward
+        } else {
+            Decision::Ignore
+        }
+    }
+
     /// Called by the timer of hold `id`. `held_modifiers` reads the modifiers
     /// that are down right now (`None`: unknown, taken as held); it is only
     /// called when a repeat is due.
@@ -175,15 +255,18 @@ impl Repeater {
             self.hold = None;
             return Tick::Stopped(action, StopReason::ModifierReleased);
         }
-        // From now rather than from the planned time: a late timer delays
-        // the next repeat instead of firing a burst to catch up.
-        hold.next = now + hold.interval;
+        // From the planned time, so that a timer rounded up to the OS tick
+        // (15.6 ms on Windows) keeps the average rate; but at least half an
+        // interval from now, so that a late timer never fires a burst to
+        // catch up.
+        hold.next = (hold.next + hold.interval).max(now + hold.interval / 2);
         Tick::Fire(action)
     }
 
     /// Ends the current hold, if any.
     pub fn stop(&mut self) {
         self.hold = None;
+        self.hidden = None;
     }
 }
 
@@ -220,12 +303,18 @@ impl Dispatcher {
 
     /// A shortcut event from the plugin (on the main thread).
     pub fn on_key(self: &Arc<Self>, action: Action, modifiers: Modifiers, state: ShortcutState) {
-        let timing = if state == ShortcutState::Pressed && action.repeats() {
+        let hidden = state == ShortcutState::Pressed && key_state_hidden(modifiers, (self.held_modifiers)());
+        let timing = if state == ShortcutState::Pressed && (hidden || action.repeats()) {
             (self.timing)()
         } else {
             RepeatTiming::new(Duration::ZERO, Duration::ZERO)
         };
-        let decision = self.lock().on_key(action, modifiers, state, Instant::now(), timing);
+        let decision = if hidden {
+            debug!("{action}: key state hidden (an elevated window has the focus?)");
+            self.lock().on_hidden_press(action, Instant::now(), timing)
+        } else {
+            self.lock().on_key(action, modifiers, state, Instant::now(), timing)
+        };
         // A released or replaced hold ends its timer thread now.
         self.wake.notify_all();
 
@@ -234,6 +323,7 @@ impl Dispatcher {
             ShortcutState::Released => KeyState::Released,
         };
         match decision {
+            Decision::Ignore if hidden => debug!("{action}: repeat from Windows ignored, too soon"),
             Decision::Ignore => debug!("{action}: repeated press ignored, already repeating"),
             Decision::Forward => (self.handler)(ActionEvent { action, state }),
             Decision::ForwardAndRepeat(id) => {
@@ -325,12 +415,61 @@ mod platform {
     }
 }
 
-/// Windows path, to finish in task C1 (SPEC §9):
-/// - timing: read `SPI_GETKEYBOARDDELAY` / `SPI_GETKEYBOARDSPEED`;
-/// - modifiers: read them with `GetAsyncKeyState`;
-/// - if the OS turns out to repeat hot keys after all, [`Repeater`] already
-///   ignores the repeated `Pressed` while its own repeat runs.
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod platform {
+    use std::time::Duration;
+
+    use tauri_plugin_global_shortcut::Modifiers;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+
+    use super::RepeatTiming;
+
+    /// Read at each hold, so a change in the Control Panel applies at once.
+    /// Windows' defaults (1 and 31) give 500 ms, then about 33 ms.
+    pub fn timing() -> RepeatTiming {
+        let read = |action, fallback: u32| {
+            let mut value = fallback;
+            let ok = unsafe {
+                SystemParametersInfoW(action, 0, Some((&mut value as *mut u32).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))
+            };
+            if ok.is_ok() {
+                value
+            } else {
+                fallback
+            }
+        };
+        let timing = RepeatTiming::from_windows_settings(read(SPI_GETKEYBOARDDELAY, 1), read(SPI_GETKEYBOARDSPEED, 31));
+        if timing.interval < Duration::from_millis(1) {
+            return RepeatTiming::new(Duration::from_millis(500), Duration::from_millis(33));
+        }
+        timing
+    }
+
+    /// The modifiers down right now (`GetAsyncKeyState`: the physical keys,
+    /// whatever window has the focus).
+    pub fn held_modifiers() -> Option<Modifiers> {
+        let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) } as u16 & 0x8000 != 0;
+        let mut held = Modifiers::empty();
+        for (keys, modifier) in [
+            (&[VK_CONTROL][..], Modifiers::CONTROL),
+            (&[VK_MENU][..], Modifiers::ALT),
+            (&[VK_SHIFT][..], Modifiers::SHIFT),
+            (&[VK_LWIN, VK_RWIN][..], Modifiers::SUPER),
+        ] {
+            if keys.iter().any(|&key| down(key)) {
+                held |= modifier;
+            }
+        }
+        Some(held)
+    }
+}
+
+/// Other systems (out of scope, SPEC §1): a fixed timing, and modifiers
+/// unknown (taken as held).
+#[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
     use std::time::Duration;
 
@@ -338,13 +477,10 @@ mod platform {
 
     use super::RepeatTiming;
 
-    /// Windows defaults: 500 ms delay, about 30 repeats per second.
     pub fn timing() -> RepeatTiming {
         RepeatTiming::new(Duration::from_millis(500), Duration::from_millis(33))
     }
 
-    /// Unknown until C1: a modifier released first does not stop the repeat
-    /// (the key release and the 10 s safety stop still do).
     pub fn held_modifiers() -> Option<Modifiers> {
         None
     }
@@ -401,7 +537,21 @@ mod tests {
         let id = press_volume_up(&mut repeater, t0);
         let late = t0 + DELAY + ms(300);
         assert_eq!(repeater.tick(id, late, held), Tick::Fire(Action::VolumeUp));
-        assert_eq!(repeater.tick(id, late, held), Tick::WaitUntil(late + INTERVAL));
+        assert_eq!(repeater.tick(id, late, held), Tick::WaitUntil(late + INTERVAL / 2));
+    }
+
+    #[test]
+    fn a_timer_rounded_up_keeps_the_average_rate() {
+        let mut repeater = Repeater::default();
+        let t0 = Instant::now();
+        let id = press_volume_up(&mut repeater, t0);
+        // Windows wakes the timer at the next 15.6 ms tick: up to 15 ms late.
+        let first = t0 + DELAY + ms(15);
+        assert_eq!(repeater.tick(id, first, held), Tick::Fire(Action::VolumeUp));
+        let planned = t0 + DELAY + INTERVAL;
+        assert_eq!(repeater.tick(id, first, held), Tick::WaitUntil(planned));
+        assert_eq!(repeater.tick(id, planned + ms(15), held), Tick::Fire(Action::VolumeUp));
+        assert_eq!(repeater.tick(id, planned + ms(15), held), Tick::WaitUntil(planned + INTERVAL));
     }
 
     #[test]
@@ -540,9 +690,94 @@ mod tests {
     }
 
     #[test]
+    fn windows_keyboard_settings() {
+        let defaults = RepeatTiming::from_windows_settings(1, 31);
+        assert_eq!(defaults.delay, ms(500));
+        assert_eq!(defaults.interval.as_millis(), 33);
+        let slowest = RepeatTiming::from_windows_settings(3, 0);
+        assert_eq!((slowest.delay, slowest.interval), (ms(1000), ms(400)));
+        assert_eq!(RepeatTiming::from_windows_settings(0, 15).delay, ms(250));
+        assert_eq!(RepeatTiming::from_windows_settings(9, 99), RepeatTiming::from_windows_settings(3, 31), "clamped");
+    }
+
+    #[test]
+    fn current_timing_is_capped_at_the_macs_default_rate() {
+        let windows_defaults = RepeatTiming::from_windows_settings(1, 31).capped();
+        assert_eq!((windows_defaults.delay, windows_defaults.interval), (ms(500), FASTEST));
+        let slowest = RepeatTiming::from_windows_settings(3, 0).capped();
+        assert_eq!(slowest.interval, ms(400), "slower settings are kept");
+        assert_eq!(RepeatTiming::current().interval.max(FASTEST), RepeatTiming::current().interval);
+    }
+
+    #[test]
     fn interval_has_a_floor() {
         assert_eq!(RepeatTiming::new(DELAY, Duration::ZERO).interval, MIN_INTERVAL);
         assert_eq!(RepeatTiming::new(DELAY, INTERVAL).interval, INTERVAL);
+    }
+
+    #[test]
+    fn hidden_key_state_is_read_from_the_modifiers() {
+        assert!(key_state_hidden(HYPER, Some(Modifiers::empty())));
+        assert!(!key_state_hidden(HYPER, Some(Modifiers::CONTROL)));
+        assert!(!key_state_hidden(HYPER, None), "unknown: taken as held");
+        assert!(!key_state_hidden(Modifiers::empty(), Some(Modifiers::empty())), "no modifier to read");
+    }
+
+    /// Windows' repeats (500 ms, then every 33 ms) with the key state hidden:
+    /// the volume follows them, never faster than `FASTEST`.
+    #[test]
+    fn hidden_volume_follows_the_os_repeats_at_most_at_the_fastest_rate() {
+        let mut repeater = Repeater::default();
+        let t0 = Instant::now();
+        let windows = RepeatTiming::new(DELAY, ms(33));
+        let mut passed = Vec::new();
+        for at in std::iter::once(0).chain((0..12).map(|n| 500 + n * 33)) {
+            if repeater.on_hidden_press(Action::VolumeUp, t0 + ms(at), windows) == Decision::Forward {
+                passed.push(at);
+            }
+            // The plugin reports the release at once: it changes nothing.
+            repeater.on_key(Action::VolumeUp, HYPER, ShortcutState::Released, t0 + ms(at + 1), windows);
+        }
+        assert_eq!(passed, [0, 500, 599, 698, 797]);
+    }
+
+    #[test]
+    fn hidden_held_key_counts_once_for_other_actions() {
+        let mut repeater = Repeater::default();
+        let t0 = Instant::now();
+        let windows = RepeatTiming::new(DELAY, ms(33));
+        let press = |repeater: &mut Repeater, at| repeater.on_hidden_press(Action::NextTrack, t0 + ms(at), windows);
+        assert_eq!(press(&mut repeater, 0), Decision::Forward);
+        for at in (0..20).map(|n| 500 + n * 33) {
+            assert_eq!(press(&mut repeater, at), Decision::Ignore, "repeat at {at} ms");
+        }
+        // Released, then pressed again a second later: a new press.
+        assert_eq!(press(&mut repeater, 2_200), Decision::Forward);
+    }
+
+    #[test]
+    fn hidden_press_of_another_action_passes_at_once() {
+        let mut repeater = Repeater::default();
+        let t0 = Instant::now();
+        assert_eq!(repeater.on_hidden_press(Action::VolumeUp, t0, timing()), Decision::Forward);
+        assert_eq!(repeater.on_hidden_press(Action::VolumeDown, t0 + ms(20), timing()), Decision::Forward);
+        assert_eq!(repeater.on_hidden_press(Action::VolumeUp, t0 + ms(40), timing()), Decision::Forward);
+    }
+
+    /// The dispatcher sends no repeat of its own when the key state is hidden.
+    #[test]
+    fn dispatcher_does_not_repeat_when_the_key_state_is_hidden() {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let dispatcher = Dispatcher::with_system(
+            Box::new(move |event| tx.lock().unwrap().send(event).unwrap()),
+            || RepeatTiming::new(Duration::from_millis(40), Duration::from_millis(30)),
+            || Some(Modifiers::empty()),
+        );
+        dispatcher.on_key(Action::VolumeDown, HYPER, ShortcutState::Pressed);
+        let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first, ActionEvent { action: Action::VolumeDown, state: KeyState::Pressed });
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err(), "a repeat of its own");
     }
 
     /// The real threads, with short timings.

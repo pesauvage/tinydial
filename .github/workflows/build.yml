@@ -56,6 +56,13 @@ jobs:
 
       - run: npm ci
 
+      # The unit tests on Windows (milestone C): the Windows code is written
+      # on a Mac, where they cannot run.
+      - name: Unit tests (Windows)
+        if: runner.os == 'Windows'
+        working-directory: src-tauri
+        run: cargo test --locked
+
       # macOS: signed with the self-signed certificate, so that macOS keeps the
       # permissions from one version to the next (SPEC §8 *macOS*). The bundler
       # imports the .p12 into a temporary keychain.

@@ -1,6 +1,5 @@
 //! What the Settings window reads from the system: the accent colour and
-//! the local Spotify app. macOS here; Windows gets a fallback until
-//! milestone C plugs its own (accent from `UISettings`, Spotify's process).
+//! the local Spotify app, on macOS and on Windows (milestone C).
 
 use serde::Serialize;
 
@@ -16,7 +15,7 @@ pub struct Accent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotifyApp {
-    /// `None` when this system cannot tell (Windows until milestone C).
+    /// `None` when this system cannot tell.
     pub running: Option<bool>,
     pub automation: Automation,
 }
@@ -58,10 +57,22 @@ pub fn accent() -> Option<Accent> {
     Some(Accent { light: hex(aqua)?, dark: hex(dark_aqua)? })
 }
 
-/// Windows: milestone C reads the accent (`UISettings::GetColorValue(
-/// UIColorType::Accent)`, and the light/dark variants); until then the
-/// webview uses Windows' default blue.
-#[cfg(not(target_os = "macos"))]
+/// Windows: the accent's shades that Windows' own controls use, as the
+/// bubble does: a darker one on light, a lighter one on dark. `None`
+/// without `UISettings`: the webview takes Windows 11's blue.
+#[cfg(windows)]
+pub fn accent() -> Option<Accent> {
+    use windows::UI::ViewManagement::{UIColorType, UISettings};
+
+    let ui = UISettings::new().ok()?;
+    let hex = |shade| {
+        let c = ui.GetColorValue(shade).ok()?;
+        Some(format!("#{:02X}{:02X}{:02X}", c.R, c.G, c.B))
+    };
+    Some(Accent { light: hex(UIColorType::AccentDark1)?, dark: hex(UIColorType::AccentLight2)? })
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn accent() -> Option<Accent> {
     None
 }
@@ -82,9 +93,15 @@ pub fn spotify_app() -> SpotifyApp {
     SpotifyApp { running: Some(true), automation }
 }
 
-/// Windows: milestone C tells whether Spotify runs (its media session, or
-/// its process); there is no permission to ask.
-#[cfg(not(target_os = "macos"))]
+/// Windows: whether Spotify's process runs; there is no permission to ask,
+/// so the Automation row stays hidden (no row in its place, decision of the
+/// project lead, C).
+#[cfg(windows)]
+pub fn spotify_app() -> SpotifyApp {
+    SpotifyApp { running: Some(crate::spotify_win::app_open()), automation: Automation::None }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn spotify_app() -> SpotifyApp {
     SpotifyApp { running: None, automation: Automation::None }
 }

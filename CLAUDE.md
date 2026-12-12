@@ -37,7 +37,7 @@ n'existe pas.
 - Outil du tray : `cargo run -- --tray-remote FICHIER` (macOS) : le menu et l'icône dans
   des états simulés (`view noplayer`, `view connect`, `volume 30`, `error …`, `osd off`),
   `drift mute` (inverse une coche dans AppKit seulement), `locate` (position de l'icône,
-  et son image dans `FICHIER.png` : le gestionnaire de barre des menus de l'utilisateur
+  taille du menu sans l'ouvrir, et son image dans `FICHIER.png` : le gestionnaire de barre des menus de l'utilisateur
   la cache à `screencapture`) et `open SECONDES`, qui ouvre le menu et donne son cadre
   pour `screencapture -R`. **Un menu ouvert prend la souris et le clavier** : prévenir
   l'utilisateur et attendre son accord avant tout `open`.
@@ -47,12 +47,22 @@ n'existe pas.
   anglais.
 - Backends sans lancer Tauri : `cargo run -- --sonos-cli discover state vol +5 vol -5`
   (aussi `mute`, `modes`, `shuffle`, `repeat`) et `cargo run -- --spotify-cli state vol
-  +5 vol -5 playpause next prev` (macOS ; aussi `shuffle|repeat [on|off]`).
+  +5 vol -5 playpause next prev` (macOS et Windows ; aussi `shuffle|repeat [on|off]`).
 - Chaîne complète sans clavier (vrai app, vrais lecteurs) :
   `cargo run -- --dev-actions "vol+ vol- playpause playpause next prev"` : les actions
   partent après la découverte ; `vol+*N` simule une touche maintenue, `wait:MS` une
   pause ; aussi `mute`, `shuffle`, `repeat` et `slider:N` (le curseur du menu). Avec
   `RUST_LOG=tinydial=debug`, le log donne la règle de cible, les latences et chaque bulle.
+
+## Windows depuis le Mac
+- Compiler : `PATH="$(brew --prefix llvm)/bin:$PATH" cargo check --target
+  x86_64-pc-windows-msvc` (`llvm-rc` pour la ressource de Tauri).
+- Lier : même `PATH`, `XWIN_ACCEPT_LICENSE=1 cargo xwin build --target
+  x86_64-pc-windows-msvc` (et `cargo xwin test --no-run …`). Rien ne s'exécute ici.
+- Exécuter les tests : la CI (`gh workflow run build.yml --ref <branche>`, accord de
+  l'utilisateur pour pousser), étape « Unit tests (Windows) ».
+- Tester sur le PC : `.claude/windows-test-brief.md`, résultats dans
+  `.claude/windows-test-results.md`.
 
 ## Tester sur la machine de l'utilisateur
 - Le shell de Claude Code est **sandboxé** : pas de réseau local (la découverte SSDP

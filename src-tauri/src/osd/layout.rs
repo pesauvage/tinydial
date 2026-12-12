@@ -1,11 +1,11 @@
 //! Geometry and timing of the bubble (SPEC §5), shared by the platforms: the
 //! platform measures the text and draws, this module decides the size of
 //! the bubble, where each element goes, and how a line too long scrolls.
-//! macOS uses [`MACOS`] (points); Windows will add its own metrics in C1
-//! (pixels at 100 %), with the same layout and the same scroll.
+//! macOS uses [`MACOS`] (points), Windows [`WINDOWS`] (pixels at 100 %,
+//! scaled by the screen's DPI): the same layout and the same scroll.
 
-// Only macOS draws the bubble until milestone C.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// Each platform uses its own metrics and placement.
+#![allow(dead_code)]
 
 /// Sizes of one platform's bubble. All lengths in points (pixels on Windows).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -18,8 +18,11 @@ pub struct Metrics {
     pub gap: f64,
     /// Bubble height with 1, 2 and 3 lines.
     pub heights: [f64; 3],
-    /// Largest corner radius: a capsule up to two lines, then this.
+    /// Largest corner radius: a capsule up to two lines, then this; or
+    /// always this without [`Metrics::capsule`].
     pub max_radius: f64,
+    /// macOS: a capsule up to two lines. Windows (Fluent): fixed corners.
+    pub capsule: bool,
     /// Line of the title, a message, an error or the player's name.
     pub line: f64,
     /// Line of the artist, under the title.
@@ -48,6 +51,7 @@ pub const MACOS: Metrics = Metrics {
     gap: 10.0,
     heights: [44.0, 56.0, 72.0],
     max_radius: 26.0,
+    capsule: true,
     line: 16.0,
     second_line: 15.0,
     line_gap: 1.0,
@@ -59,8 +63,36 @@ pub const MACOS: Metrics = Metrics {
     fade: 12.0,
 };
 
+/// Windows 11 (Fluent), from the validated mock-ups (D1, W-1): 14 px +
+/// 18 px of icon + 12 px on the left, 16 px on the right, so 220 px of text
+/// at 280 px. Segoe UI Variable: 14 px semibold on 18 px lines, the artist
+/// and the player's name in 12 px on 16 px lines; 8 px corners.
+pub const WINDOWS: Metrics = Metrics {
+    pad_left: 14.0,
+    pad_right: 16.0,
+    icon_box: 18.0,
+    gap: 12.0,
+    heights: [48.0, 60.0, 78.0],
+    max_radius: 8.0,
+    capsule: false,
+    line: 18.0,
+    second_line: 16.0,
+    line_gap: 1.0,
+    bar_height: 4.0,
+    bar_gap: 6.0,
+    // « 100 % » in 13 px is about 36 px wide (34 px min. in the mock-ups).
+    percent_width: 36.0,
+    percent_gap: 12.0,
+    name_gap: 8.0,
+    fade: 12.0,
+};
+
 /// macOS: gap between the bubble and the notch, or the menu bar without one.
 pub const MACOS_TOP_MARGIN: f64 = 6.0;
+
+/// Windows: gap between the bubble and the taskbar (the work area's bottom),
+/// where Windows 11 shows its own volume.
+pub const WINDOWS_BOTTOM_MARGIN: f64 = 12.0;
 
 /// Longest an error gets, in lines (cut with « … » beyond).
 pub const ERROR_MAX_LINES: usize = 3;
@@ -90,9 +122,10 @@ impl Metrics {
         self.heights[lines.clamp(1, 3) - 1]
     }
 
-    /// A capsule up to two lines; 26 pt corners at three.
+    /// A capsule up to two lines, 26 pt corners at three (macOS); always
+    /// the same corners without a capsule (Windows).
     pub fn corner_radius(&self, height: f64) -> f64 {
-        if height > self.heights[1] {
+        if !self.capsule || height > self.heights[1] {
             self.max_radius
         } else {
             height / 2.0
@@ -205,6 +238,25 @@ pub fn macos_top_offset(notch: f64, menu_bar: f64) -> f64 {
     notch.max(menu_bar).max(0.0) + MACOS_TOP_MARGIN
 }
 
+/// A rectangle of the screen in pixels: left, top, right, bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// Windows: the top-left corner of a bubble `width` × `height` pixels, in
+/// the middle of the work area (the screen without the taskbar), `margin`
+/// pixels above its bottom (W-1). The taskbar may sit on any side
+/// (Windows 10): the bubble stays at the bottom of what is left.
+pub fn windows_origin(work: ScreenRect, width: i32, height: i32, margin: i32) -> (i32, i32) {
+    let x = work.left + (work.right - work.left - width) / 2;
+    let y = work.bottom - margin - height;
+    (x, y.max(work.top))
+}
+
 /// How one line scrolls.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineScroll {
@@ -272,6 +324,57 @@ impl ScrollPlan {
             Strip::Middle => vec![(0.0, 1.0), (total, 1.0)],
             Strip::Right(level) => vec![(0.0, level), (end - line.edge, level), (end, 1.0), (total, 1.0)],
         }
+    }
+}
+
+/// The value at `t` of `(time, value)` keys, linear in between, held before
+/// the first key and after the last.
+pub fn value_at(keys: &[(f64, f64)], t: f64) -> f64 {
+    let Some(&(first_t, first)) = keys.first() else { return 1.0 };
+    if t <= first_t {
+        return first;
+    }
+    for pair in keys.windows(2) {
+        let ((t0, v0), (t1, v1)) = (pair[0], pair[1]);
+        if t <= t1 {
+            if t1 - t0 <= f64::EPSILON {
+                return v1;
+            }
+            return v0 + (v1 - v0) * (t - t0) / (t1 - t0);
+        }
+    }
+    keys.last().map_or(1.0, |&(_, v)| v)
+}
+
+/// Opacity of a line's text at three places, for a platform that draws the
+/// fades as a gradient rather than strips (Windows): at its left edge, in
+/// the middle, and at its right edge. The fades go linearly from an edge to
+/// the middle over [`Metrics::fade`]. They match the strips' opacities
+/// ([`ScrollPlan::opacity`]), which are linear in the strip's level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeOpacity {
+    pub left: f64,
+    pub middle: f64,
+    pub right: f64,
+}
+
+impl EdgeOpacity {
+    /// No fade.
+    pub const NONE: EdgeOpacity = EdgeOpacity { left: 1.0, middle: 1.0, right: 1.0 };
+
+    /// Before any scroll, in a line that overflows by `overflow` points.
+    pub fn resting(overflow: f64) -> Self {
+        EdgeOpacity {
+            left: resting_opacity(Strip::Left(0.0), overflow),
+            middle: 1.0,
+            right: resting_opacity(Strip::Right(0.0), overflow),
+        }
+    }
+
+    /// `seconds` into `plan`, for `line`.
+    pub fn during(plan: &ScrollPlan, line: &LineScroll, seconds: f64) -> Self {
+        let at = |strip| value_at(&plan.opacity(line, strip), seconds);
+        EdgeOpacity { left: at(Strip::Left(0.0)), middle: at(Strip::Middle), right: at(Strip::Right(0.0)) }
     }
 }
 
@@ -406,6 +509,81 @@ mod tests {
         // Menu bar hidden (full screen, or « hide automatically »).
         assert_eq!(macos_top_offset(37.0, 0.0), 43.0, "still under the notch");
         assert_eq!(macos_top_offset(0.0, 0.0), 6.0);
+    }
+
+    #[test]
+    fn windows_metrics_match_the_mockups() {
+        assert_eq!(WINDOWS.text_width(280.0), 220.0, "L - 60 in the mock-ups");
+        let heights: Vec<f64> = [Kind::Volume, Kind::Track, Kind::Error(3)]
+            .into_iter()
+            .map(|kind| layout(&WINDOWS, kind, 280.0).height)
+            .collect();
+        assert_eq!(heights, [48.0, 60.0, 78.0]);
+        for kind in [Kind::Volume, Kind::Track, Kind::Error(2), Kind::Error(3)] {
+            assert_eq!(layout(&WINDOWS, kind, 280.0).corner_radius, 8.0, "Fluent corners, {kind:?}");
+        }
+        let l = layout(&WINDOWS, Kind::Track, 280.0);
+        assert_eq!(l.lines, [Frame::new(44.0, 12.5, 220.0, 18.0), Frame::new(44.0, 31.5, 220.0, 16.0)]);
+        let l = layout(&WINDOWS, Kind::VolumeWithPlayer, 280.0);
+        assert_eq!(l.lines, [Frame::new(44.0, 16.0, 176.0, 18.0)]);
+        assert_eq!(l.bar, Some(Frame::new(44.0, 40.0, 220.0, 4.0)));
+        let l = layout(&WINDOWS, Kind::Volume, 280.0);
+        assert_eq!(l.bar, Some(Frame::new(44.0, 22.0, 172.0, 4.0)));
+        assert_eq!(l.percent, Some(Frame::new(228.0, 15.0, 36.0, 18.0)));
+        assert_eq!(layout(&WINDOWS, Kind::Error(3), 280.0).error, Some(Frame::new(44.0, 12.0, 220.0, 54.0)));
+    }
+
+    #[test]
+    fn above_the_taskbar_in_the_middle() {
+        // 1920 × 1080 at 100 %, a 48 px taskbar at the bottom (Windows 11).
+        let work = ScreenRect { left: 0, top: 0, right: 1920, bottom: 1032 };
+        assert_eq!(windows_origin(work, 280, 48, 12), (820, 972));
+        // A second screen on the left, at 150 %, taskbar on the left (Windows 10).
+        let work = ScreenRect { left: -2560 + 72, top: 0, right: 0, bottom: 1440 };
+        assert_eq!(windows_origin(work, 420, 90, 18), (-1454, 1332));
+        // Absurdly small work area: never above its top.
+        let work = ScreenRect { left: 0, top: 100, right: 300, bottom: 120 };
+        assert_eq!(windows_origin(work, 280, 48, 12).1, 100);
+    }
+
+    #[test]
+    fn values_between_keys() {
+        let keys = [(0.0, 1.0), (1.0, 1.0), (3.0, 0.0), (4.0, 0.0)];
+        assert_eq!(value_at(&keys, -1.0), 1.0);
+        assert_eq!(value_at(&keys, 0.5), 1.0);
+        assert_eq!(value_at(&keys, 2.0), 0.5);
+        assert_eq!(value_at(&keys, 9.0), 0.0);
+        // A jump: two keys at the same time.
+        let jump = [(0.0, 0.0), (1.2, 0.0), (1.2, -70.0), (2.4, -70.0)];
+        assert_eq!(value_at(&jump, 1.2), 0.0);
+        assert_eq!(value_at(&jump, 1.3), -70.0);
+        assert_eq!(value_at(&[], 1.0), 1.0);
+    }
+
+    #[test]
+    fn edge_opacities_follow_the_strips() {
+        assert_eq!(EdgeOpacity::resting(40.0), EdgeOpacity { left: 1.0, middle: 1.0, right: 0.0 });
+        assert_eq!(EdgeOpacity::resting(0.2), EdgeOpacity::NONE);
+        let plan = plan_scroll(&[70.0], 35.0, 12.0, false).unwrap();
+        let line = plan.lines[0].unwrap();
+        let at = |t| EdgeOpacity::during(&plan, &line, t);
+        assert_eq!(at(0.0), EdgeOpacity { left: 1.0, middle: 1.0, right: 0.0 }, "start shown, end cut");
+        assert_eq!(at(2.0), EdgeOpacity { left: 0.0, middle: 1.0, right: 0.0 }, "both fades while moving");
+        assert_eq!(at(4.0), EdgeOpacity { left: 0.0, middle: 1.0, right: 1.0 }, "end shown, start cut");
+        // A strip's opacity is linear in its level: the gradient matches it.
+        for t in [0.2, 1.1, 1.3, 2.9, 3.5] {
+            let edges = at(t);
+            for level in [0.25, 0.5, 0.75] {
+                let strip = value_at(&plan.opacity(&line, Strip::Left(level)), t);
+                assert!(close(strip, edges.left + (edges.middle - edges.left) * level), "left {level} at {t}");
+                let strip = value_at(&plan.opacity(&line, Strip::Right(level)), t);
+                assert!(close(strip, edges.right + (edges.middle - edges.right) * level), "right {level} at {t}");
+            }
+        }
+        let reduced = plan_scroll(&[70.0], 35.0, 12.0, true).unwrap();
+        let line = reduced.lines[0].unwrap();
+        let mid = EdgeOpacity::during(&reduced, &line, 1.2);
+        assert_eq!(mid.middle, 0.0, "the text is faded out while it jumps");
     }
 
     #[test]

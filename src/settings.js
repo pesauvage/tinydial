@@ -8,10 +8,10 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const TABS = [
+  { id: "general", icon: "i-general", text: "SettingsTabGeneral" },
+  { id: "shortcuts", icon: "i-shortcuts", text: "SettingsTabShortcuts" },
   { id: "players", icon: "i-players", text: "SettingsTabPlayers" },
   { id: "api", icon: "i-api", text: "SettingsTabApi" },
-  { id: "shortcuts", icon: "i-shortcuts", text: "SettingsTabShortcuts" },
-  { id: "general", icon: "i-general", text: "SettingsTabGeneral" },
 ];
 // The Shortcuts tab's rows, in the order of SPEC §7 (G1).
 const ACTIONS = [
@@ -33,7 +33,7 @@ const PLAYERS_POLL_MS = 3000;
 let T = {};             // texts, by key
 let S = null;           // settings view
 let P = null;           // players view
-let tab = "players";
+let tab = TABS[0].id;   // the first tab, until one is chosen
 let capture = null;     // { action, ctrl, alt, shift, meta } while a field waits
 let errors = {};        // action → why the last typed combination was refused
 let launchError = null;
@@ -70,7 +70,8 @@ const button = (id, text, cls = "", disabled = false) =>
 
 function keysText(keys) {
   if (win()) {
-    return [keys.ctrl && "Ctrl", keys.alt && "Alt", keys.shift && t("SettingsKeyShift"), keys.meta && "Win", keys.key]
+    // Windows' order, as in the tray menu: « Win + Ctrl + Alt + Maj + A ».
+    return [keys.meta && "Win", keys.ctrl && "Ctrl", keys.alt && "Alt", keys.shift && t("SettingsKeyShift"), keys.key]
       .filter(Boolean)
       .join(" + ");
   }

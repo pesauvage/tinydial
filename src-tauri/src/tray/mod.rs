@@ -4,14 +4,16 @@
 //! current target, the last error, the missing permissions); this module
 //! turns it into a [`MenuSpec`] and an [`IconChoice`], two pure functions
 //! tested here, then draws them: AppKit on macOS ([`macos`]), Tauri's menu
-//! elsewhere ([`fallback`]). Everything that touches the menu runs on the
-//! main thread; [`update`] can be called from any thread.
+//! with Segoe Fluent icons on Windows ([`windows`], its image in
+//! [`windows_icon`]), Tauri's menu without icons elsewhere ([`fallback`]).
+//! Everything that touches the menu runs on the main thread; [`update`] can
+//! be called from any thread.
 //!
 //! Menu (choices of the user in D2, after the palette spike):
 //! ```text
 //! ⚠ Erreur : Sonos injoignable              (until the next success, SPEC §5)
-//! ⚠ Autoriser Tinydial à piloter Spotify…   (clickable, when refused)
-//! ⚠ Autoriser l'accès au réseau local…      (clickable, when refused)
+//! ⚠ Autoriser le pilotage de Spotify…       (clickable, when refused)
+//! ⚠ Autoriser le réseau local…              (clickable, when refused)
 //! ♪ Titre                                    (the artist under it)
 //!   Artiste
 //! 🔈 Arc Ultra + One (Sonos) · 45 %
@@ -26,17 +28,22 @@
 //!   Répétition
 //! ──────────
 //! ⚙ Réglages…                  ⌘,
-//! ▤ Ouvrir le journal
 //! ⇩ Mises à jour…                         (the version is in Settings, G1;
 //!                                          « Installer la version x.y.z et
 //!                                          relancer » once downloaded, G3)
 //! ⏻ Quitter                    ⌘Q
 //! ```
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 mod fallback;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
+#[cfg(any(windows, test))]
+mod windows_icon;
+#[cfg(any(windows, test))]
+mod windows_menu;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -47,13 +54,16 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 #[cfg(not(target_os = "macos"))]
 use tracing::warn;
 
-use crate::messages::{self, Text};
-use crate::shortcuts::Action;
+use crate::config::Platform;
+use crate::messages::{self, Lang, Text};
+use crate::shortcuts::{label, Action};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 use fallback as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
+#[cfg(windows)]
+use windows as platform;
 
 /// « Mises à jour… » opens this page where Tinydial cannot update itself
 /// yet (Windows, until milestone C).
@@ -126,6 +136,8 @@ pub struct TrayView {
     /// Shuffle and repeat cannot be switched: a Spotify Connect group that
     /// the local app does not drive (SPEC §4).
     pub switches_locked: bool,
+    /// Shuffle alone cannot: Spotify on Windows (SPEC §4).
+    pub shuffle_locked: bool,
     /// The last error, until the next success (SPEC §5).
     pub error: Option<String>,
     /// The Automation permission for Spotify was refused (`-1743`).
@@ -200,11 +212,11 @@ pub enum PlayPauseLine {
 pub struct MenuSpec {
     /// « Erreur : … », with the orange alert icon.
     pub error: Option<String>,
-    /// « Autoriser Tinydial à piloter Spotify… », clickable.
+    /// « Autoriser le pilotage de Spotify… », clickable.
     pub allow_automation: bool,
-    /// « Autoriser l'accès au réseau local… », clickable.
+    /// « Autoriser le réseau local… », clickable.
     pub allow_local_network: bool,
-    /// « Autoriser Tinydial à utiliser les touches média… », clickable.
+    /// « Autoriser les touches média… », clickable.
     pub allow_media_keys: bool,
     /// Title and artist (the subtitle).
     pub track: Option<NowPlaying>,
@@ -262,8 +274,8 @@ pub fn menu_spec(view: &TrayView) -> MenuSpec {
         play_pause: if view.transport == Transport::Playing { PlayPauseLine::Pause } else { PlayPauseLine::Play },
         play_pause_enabled: controls,
         next_enabled: controls,
-        shuffle: switches && view.shuffle == Some(true),
-        shuffle_enabled: switches,
+        shuffle: switches && !view.shuffle_locked && view.shuffle == Some(true),
+        shuffle_enabled: switches && !view.shuffle_locked,
         repeat: switches && view.repeat == Some(true),
         repeat_enabled: switches,
         updates: UpdatesLine::default(),
@@ -338,7 +350,6 @@ pub enum TrayEvent {
     AllowLocalNetwork,
     AllowMediaKeys,
     Settings,
-    OpenLog,
     Updates,
     Quit,
 }
@@ -423,6 +434,33 @@ fn us_key_equivalent(code: Code) -> Option<String> {
     })
 }
 
+/// A shortcut as the Windows menu writes it after its command, in the
+/// app's language: « Ctrl+Alt+Maj+→ » (choice of the user, C), the
+/// modifiers in Windows' order (Win, Ctrl, Alt, Maj), the key as Settings
+/// write it (`shortcuts::label`: the keyboard layout's letter, the names of
+/// the text table).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn shortcut_text(shortcut: &Shortcut) -> String {
+    shortcut_text_in(shortcut, messages::lang(), label::layout_char)
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn shortcut_text_in(shortcut: &Shortcut, lang: Lang, layout: impl Fn(Code) -> Option<String>) -> String {
+    let modifiers = [
+        (Modifiers::SUPER, "Win"),
+        (Modifiers::CONTROL, "Ctrl"),
+        (Modifiers::ALT, "Alt"),
+        (Modifiers::SHIFT, Text::SettingsKeyShift.in_lang(lang)),
+    ];
+    let mut parts: Vec<String> = modifiers
+        .into_iter()
+        .filter(|(flag, _)| shortcut.mods.contains(*flag))
+        .map(|(_, name)| name.to_owned())
+        .collect();
+    parts.push(label::key_label(shortcut.key, Platform::Windows, lang, layout));
+    parts.join("+")
+}
+
 /// Installs the menu on the tray icon; call once, on the main thread, from
 /// the app's setup. `on_event` runs on the main thread and must return at
 /// once.
@@ -447,7 +485,7 @@ static REFRESHED: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 /// How long an opening menu waits for its refresh (typically ~100 ms: the
 /// players, then the target's state). Past it, the menu opens with the last
 /// state known and changes when the refresh comes back.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub const MENU_WAIT: Duration = Duration::from_millis(200);
 
 /// The refresh asked for by an opening menu came back, and the view is
@@ -459,14 +497,14 @@ pub fn menu_refreshed() {
 }
 
 /// The number of refreshes so far, to wait for the next one.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn refresh_count() -> u64 {
     *REFRESHED.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Waits until the count passes `since`, at most `timeout`. Returns whether
 /// it did.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn wait_for_refresh(since: u64, timeout: Duration) -> bool {
     let (count, wake) = &REFRESHED;
     let deadline = Instant::now() + timeout;
@@ -509,13 +547,13 @@ pub fn update(app: &AppHandle, view: &TrayView, osd_enabled: bool) {
 
 /// Dev tool (`--tray-remote`): from now on, only [`remote_show`] changes
 /// the tray.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub fn remote_start() {
     REMOTE.store(true, Ordering::Relaxed);
 }
 
 /// Dev tool: shows `view` whatever the controller knows.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub fn remote_show(app: &AppHandle, view: &TrayView, osd_enabled: bool) {
     show(app, view, osd_enabled);
 }
@@ -537,6 +575,14 @@ pub fn remote_drift(line: String) {
 #[cfg(target_os = "macos")]
 pub fn remote_locate_icon(report: std::path::PathBuf) {
     dispatch2::DispatchQueue::main().exec_async(move || macos::locate_icon(report));
+}
+
+/// Dev tool: writes where the icon is (`icon X Y W H`, physical pixels of
+/// the virtual screen).
+#[cfg(windows)]
+pub fn remote_locate_icon(app: &AppHandle, report: std::path::PathBuf) {
+    let handle = app.clone();
+    on_main(app, move || windows::locate_icon(&handle, report));
 }
 
 fn show(app: &AppHandle, view: &TrayView, osd_enabled: bool) {
@@ -643,6 +689,14 @@ mod tests {
             "Spotify Connect takes the transport commands"
         );
         assert!(spec.volume_enabled && spec.mute_enabled);
+    }
+
+    #[test]
+    fn a_locked_shuffle_greys_shuffle_alone() {
+        let view = TrayView { shuffle: Some(true), repeat: Some(true), shuffle_locked: true, ..playing() };
+        let spec = menu_spec(&view);
+        assert!(!spec.shuffle_enabled && !spec.shuffle);
+        assert!(spec.repeat_enabled && spec.repeat);
     }
 
     #[test]
@@ -778,6 +832,32 @@ mod tests {
         assert_eq!(key(Code::Space).as_deref(), Some(" "));
         let k = key_equivalent(&Shortcut::new(Some(hyper), Code::Space), no_layout).unwrap();
         assert!(k.control && k.option && k.command && !k.shift);
+    }
+
+    #[test]
+    fn windows_shortcut_texts() {
+        let text = |mods, code| shortcut_text_in(&Shortcut::new(Some(mods), code), Lang::Fr, no_layout);
+        let hyper = Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT;
+        assert_eq!(text(hyper, Code::ArrowRight), "Ctrl+Alt+Maj+→");
+        assert_eq!(text(hyper, Code::ArrowLeft), "Ctrl+Alt+Maj+←");
+        assert_eq!(text(hyper, Code::Space), "Ctrl+Alt+Maj+Espace");
+        assert_eq!(text(Modifiers::SUPER | Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyP), "Win+Ctrl+Maj+P");
+        assert_eq!(text(Modifiers::CONTROL, Code::Digit7), "Ctrl+7");
+        assert_eq!(text(Modifiers::CONTROL, Code::F13), "Ctrl+F13");
+        assert_eq!(text(Modifiers::CONTROL, Code::Comma), "Ctrl+,");
+        assert_eq!(text(Modifiers::CONTROL, Code::NumpadAdd), "Ctrl+Pavé num. +");
+        assert_eq!(text(Modifiers::CONTROL, Code::Home), "Ctrl+Origine");
+        assert_eq!(text(Modifiers::CONTROL, Code::PageDown), "Ctrl+Pg suiv");
+        // In English, the names of the Settings (D3).
+        let english = |mods, code| shortcut_text_in(&Shortcut::new(Some(mods), code), Lang::En, no_layout);
+        assert_eq!(english(hyper, Code::ArrowRight), "Ctrl+Alt+Shift+→");
+        assert_eq!(english(hyper, Code::Space), "Ctrl+Alt+Shift+Space");
+        assert_eq!(english(Modifiers::SUPER | Modifiers::SHIFT, Code::KeyP), "Win+Shift+P");
+        assert_eq!(english(Modifiers::CONTROL, Code::PageDown), "Ctrl+Page Down");
+        assert_eq!(english(Modifiers::ALT, Code::Escape), "Alt+Esc");
+        // The keyboard layout's letter, as in Settings: AZERTY's key at QWERTY's Q.
+        let azerty = |code| (code == Code::KeyQ).then(|| "a".to_owned());
+        assert_eq!(shortcut_text_in(&Shortcut::new(Some(hyper), Code::KeyQ), Lang::Fr, azerty), "Ctrl+Alt+Maj+A");
     }
 
     #[test]

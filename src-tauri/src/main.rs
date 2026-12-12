@@ -13,16 +13,26 @@ mod player;
 mod settings;
 mod shortcuts;
 mod sonos;
+#[cfg(any(target_os = "macos", windows))]
+mod spotify_cli;
 #[cfg(target_os = "macos")]
 mod spotify_mac;
+#[cfg(windows)]
+mod spotify_win;
+/// The local Spotify app of this OS (SPEC §4 *App Spotify locale*).
+#[cfg(target_os = "macos")]
+use spotify_mac as spotify_app;
+#[cfg(windows)]
+use spotify_win as spotify_app;
 mod system;
 #[cfg(test)]
 mod test_support;
 mod tray;
 mod updates;
+#[cfg(windows)]
+mod win_theme;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -47,7 +57,8 @@ const OPEN_SETTINGS_FLAG: &str = "--open-settings";
 
 fn main() {
     sonos::cli::exit_if_requested();
-    #[cfg(target_os = "macos")] spotify_mac::cli::run_if_requested(); // dev tool, exits
+    #[cfg(any(target_os = "macos", windows))]
+    spotify_cli::run_if_requested(); // dev tool, exits
     let builder = tauri::Builder::default()
         // A second launch focuses the running instance by opening its settings.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -82,11 +93,11 @@ fn main() {
             #[cfg(target_os = "macos")]
             install_edit_menu(app)?;
 
-            let data_dir = init_data(app);
+            init_data(app);
             settings::init(app);
-            let log_path = logging::log_path(&data_dir);
 
-            // The fixed knob until the volume is known (SPEC §6 *Icône*).
+            // The fixed knob until the volume is known (SPEC §6 *Icône*);
+            // Windows' own images replace it in `tray::install`.
             let tray_icon = TrayIconBuilder::with_id("main")
                 .icon(Image::from_bytes(include_bytes!("../icons/tray-36.png"))?)
                 .icon_as_template(true)
@@ -104,7 +115,7 @@ fn main() {
             let handle = app.handle().clone();
             let menu_player = player.clone();
             tray::install(&tray_icon, move |event| {
-                on_tray_event(&handle, menu_player.as_ref(), &log_path, event);
+                on_tray_event(&handle, menu_player.as_ref(), event);
             })?;
             if let Some(player) = &player {
                 app.manage(player.clone());
@@ -148,8 +159,8 @@ fn main() {
 
 /// Creates the data folder (or takes over SCVC's), starts logging, then
 /// loads the config into the managed state. Logging comes first so config
-/// warnings reach the log. Returns the data folder.
-fn init_data(app: &App) -> PathBuf {
+/// warnings reach the log.
+fn init_data(app: &App) {
     let data_dir = config::data_dir();
     let old_dir = config::old_data_dir();
     let taken_over = config::take_over_old_dir(&old_dir, &data_dir);
@@ -177,7 +188,7 @@ fn init_data(app: &App) -> PathBuf {
         error!("cannot open the log file, logging to stderr only: {e}");
     }
 
-    let store = ConfigStore::load(data_dir.clone());
+    let store = ConfigStore::load(data_dir);
     let config = store.get();
     info!(
         "config: volume_step={} osd={} (width {} pt, scroll {} pt/s, player name {}) sonos={} ({} manual hosts) spotify_api={} media_keys={}",
@@ -192,7 +203,6 @@ fn init_data(app: &App) -> PathBuf {
         config.media_keys
     );
     app.manage(store);
-    data_dir
 }
 
 /// Registers the shortcuts of the config; their presses and repeats go to
@@ -234,7 +244,7 @@ fn install_edit_menu(app: &App) -> tauri::Result<()> {
 }
 
 /// What the tray menu asks for.
-fn on_tray_event(app: &AppHandle, player: Option<&Player>, log_path: &std::path::Path, event: TrayEvent) {
+fn on_tray_event(app: &AppHandle, player: Option<&Player>, event: TrayEvent) {
     match event {
         TrayEvent::Opened => {
             if let Some(player) = player {
@@ -256,7 +266,6 @@ fn on_tray_event(app: &AppHandle, player: Option<&Player>, log_path: &std::path:
             None => warn!("no player controller, volume {value} dropped"),
         },
         TrayEvent::Settings => settings::open(app),
-        TrayEvent::OpenLog => open_with_default_app(log_path.into()),
         TrayEvent::Updates => {
             info!("updates line from the menu");
             if cfg!(target_os = "macos") {

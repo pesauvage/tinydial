@@ -120,9 +120,11 @@ fn launcher() -> Option<AutoLaunch> {
     if cargo_build(&exe) {
         return None;
     }
+    // Quoted: the crate writes the path as it is, and a user's folder may
+    // hold a space (`C:\Users\Jean Dupont\AppData\Local\Tinydial\tinydial.exe`).
     AutoLaunchBuilder::new()
         .set_app_name("Tinydial")
-        .set_app_path(&exe.display().to_string())
+        .set_app_path(&format!("\"{}\"", exe.display()))
         .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
         .build()
         .inspect_err(|e| warn!("launch at login unavailable: {e}"))

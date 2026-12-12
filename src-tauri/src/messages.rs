@@ -97,19 +97,20 @@ fn system_languages() -> Vec<String> {
 /// (`GetUserPreferredUILanguages`, as the installer and Windows itself).
 #[cfg(windows)]
 fn system_languages() -> Vec<String> {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buffer: *mut u16, length: *mut u32) -> i32;
-    }
-    const MUI_LANGUAGE_NAME: u32 = 0x8;
+    use windows::core::PWSTR;
+    use windows::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+
     let (mut count, mut length) = (0u32, 0u32);
-    // SAFETY: a null buffer asks for the length (in u16, terminators included).
-    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut length) } == 0 {
+    // SAFETY: no buffer asks for the length (in u16, terminators included).
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, None, &mut length) }.is_err() {
         return Vec::new();
     }
     let mut buffer = vec![0u16; length as usize];
     // SAFETY: `buffer` holds the `length` u16 asked for above.
-    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut length) } == 0 {
+    let read = unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, Some(PWSTR(buffer.as_mut_ptr())), &mut length)
+    };
+    if read.is_err() {
         return Vec::new();
     }
     language_names(&buffer)
@@ -186,7 +187,7 @@ texts! {
         fr: "Spotify ne répond pas",
         en: "Spotify isn't responding",
     }
-    /// The menu's line « Autoriser Tinydial à piloter Spotify… » opens the right
+    /// The menu's line « Autoriser le pilotage de Spotify… » opens the right
     /// page of System Settings (D2).
     SpotifyNotPermitted {
         fr: "Tinydial n'est pas autorisé à piloter Spotify : voir son menu",
@@ -313,19 +314,19 @@ texts! {
     }
     /// Opens System Settings → Privacy & Security → Automation.
     AllowAutomation {
-        fr: "Autoriser Tinydial à piloter Spotify…",
-        en: "Allow Tinydial to Control Spotify…",
+        fr: "Autoriser le pilotage de Spotify…",
+        en: "Allow Spotify Control…",
     }
     /// Opens System Settings → Privacy & Security → Local Network.
     AllowLocalNetwork {
-        fr: "Autoriser l'accès au réseau local…",
-        en: "Allow Local Network Access…",
+        fr: "Autoriser le réseau local…",
+        en: "Allow Local Network…",
     }
     /// The media keys are on, the Accessibility permission is missing (G2):
     /// opens System Settings → Privacy & Security → Accessibility.
     AllowMediaKeys {
-        fr: "Autoriser Tinydial à utiliser les touches média…",
-        en: "Allow Tinydial to Use the Media Keys…",
+        fr: "Autoriser les touches média…",
+        en: "Allow Media Keys…",
     }
     /// Also the bubble after Previous.
     Previous {
@@ -351,6 +352,7 @@ texts! {
         fr: "Réglages…",
         en: "Settings…",
     }
+    /// The link at the bottom of Settings → General (no longer in the menu, D6).
     OpenLog {
         fr: "Ouvrir le journal",
         en: "Open Log",
@@ -699,7 +701,8 @@ texts! {
         fr: "Raccourci illisible dans config.toml.",
         en: "Unreadable shortcut in config.toml.",
     }
-    /// Key names (macOS draws symbols for the others).
+    /// Key names, in Settings and in the Windows menu (macOS draws symbols
+    /// for the others).
     SettingsKeySpace {
         fr: "Espace",
         en: "Space",
@@ -1074,7 +1077,9 @@ mod tests {
     #[test]
     fn permission_prompts_match_the_table() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let plist = std::fs::read_to_string(dir.join("Info.plist")).unwrap();
+        // Git on Windows checks the files out with CRLF line endings.
+        let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+        let plist = read(&dir.join("Info.plist"));
         let keys = [
             ("NSAppleEventsUsageDescription", Text::AppleEventsUsage),
             ("NSLocalNetworkUsageDescription", Text::LocalNetworkUsage),
@@ -1086,7 +1091,7 @@ mod tests {
         assert!(plist.contains("<key>CFBundleDevelopmentRegion</key>\n  <string>en</string>"));
         for lang in Lang::ALL {
             let path = dir.join(format!("macos/{}.lproj/InfoPlist.strings", lang.code()));
-            let strings = std::fs::read_to_string(&path).unwrap();
+            let strings = read(&path);
             for (key, text) in keys {
                 let line = format!("\"{key}\" = \"{}\";", text.in_lang(lang).replace('"', "\\\""));
                 assert!(strings.contains(&line), "{}: expected {line}", path.display());
