@@ -227,6 +227,9 @@ function generalTab() {
     label(t("SettingsLaunchAtLogin"), launchHint, { hintClass })
       + switchButton("launchAtLogin", l.enabled && l.available, t("SettingsLaunchAtLogin"), { disabled: !l.available }),
     l.available ? "" : "off",
+  ), row(
+    label(t("SettingsUpdateCheck"), esc(t("SettingsUpdateCheckHint")))
+      + switchButton("updateCheck", S.updateCheck, t("SettingsUpdateCheck")),
   )]);
 
   const reset = group("", [confirmReset
@@ -399,6 +402,7 @@ async function onSwitch(id, element) {
       break;
     case "osdEnabled": return set("osdEnabled", on);
     case "mediaKeys": return set("mediaKeys", on);
+    case "updateCheck": return set("updateCheck", on);
     case "osdShowPlayer": return set("osdShowPlayer", on);
     case "launchAtLogin":
       try {

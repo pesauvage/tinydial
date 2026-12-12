@@ -130,6 +130,8 @@ pub struct View {
     shortcuts_are_default: bool,
     capturing: bool,
     launch: Launch,
+    /// The daily check for updates (G3).
+    update_check: bool,
     /// Where an invalid `config.toml` was moved at launch (SPEC §7).
     backup_path: Option<String>,
     limits: Limits,
@@ -326,6 +328,7 @@ fn view(app: &AppHandle) -> View {
             enabled: launch_enabled,
             undecided: config.launch_at_login.is_none(),
         },
+        update_check: config.update_check,
         backup_path: app.state::<ConfigStore>().backup_path().map(|p| p.display().to_string()),
         limits: LIMITS,
         media_keys: (platform == Platform::MacOs).then(|| MediaKeysView {
@@ -352,6 +355,7 @@ pub enum Change {
     BubbleDefaults,
     SonosEnabled(bool),
     MediaKeys(bool),
+    UpdateCheck(bool),
 }
 
 /// Applies `change` to `config` (bounds are kept by the store).
@@ -371,6 +375,7 @@ pub fn apply(config: &mut Config, change: Change) {
         }
         Change::SonosEnabled(on) => config.sonos_enabled = on,
         Change::MediaKeys(on) => config.media_keys = on,
+        Change::UpdateCheck(on) => config.update_check = on,
     }
 }
 
@@ -380,7 +385,12 @@ fn controller_change(change: Change, config: &Config) -> Option<SettingsChange> 
         Change::VolumeStep(_) => Some(SettingsChange::VolumeStep(config.volume_step)),
         Change::SonosEnabled(on) => Some(SettingsChange::Sonos(on)),
         Change::OsdEnabled(_) | Change::BubbleDefaults => Some(SettingsChange::Republish),
-        Change::OsdShowPlayer(_) | Change::OsdWidth(_) | Change::OsdScrollSpeed(_) | Change::MediaKeys(_) => None,
+        // The updater reads the config at each daily check.
+        Change::OsdShowPlayer(_)
+        | Change::OsdWidth(_)
+        | Change::OsdScrollSpeed(_)
+        | Change::MediaKeys(_)
+        | Change::UpdateCheck(_) => None,
     }
 }
 
@@ -844,8 +854,9 @@ mod tests {
         apply(&mut config, Change::OsdScrollSpeed(50));
         apply(&mut config, Change::OsdShowPlayer(true));
         apply(&mut config, Change::SonosEnabled(false));
+        apply(&mut config, Change::UpdateCheck(false));
         assert_eq!((config.volume_step, config.osd_width, config.osd_scroll_speed), (12, 340, 50));
-        assert!(config.osd_show_player && !config.sonos_enabled);
+        assert!(config.osd_show_player && !config.sonos_enabled && !config.update_check);
         apply(&mut config, Change::VolumeStep(0));
         apply(&mut config, Change::OsdWidth(9000));
         apply(&mut config, Change::OsdScrollSpeed(-4));
@@ -881,6 +892,7 @@ mod tests {
         assert_eq!(parse(r#"{"key":"volumeStep","value":7}"#), Change::VolumeStep(7));
         assert_eq!(parse(r#"{"key":"sonosEnabled","value":false}"#), Change::SonosEnabled(false));
         assert_eq!(parse(r#"{"key":"bubbleDefaults"}"#), Change::BubbleDefaults);
+        assert_eq!(parse(r#"{"key":"updateCheck","value":false}"#), Change::UpdateCheck(false));
         assert!(serde_json::from_str::<Change>(r#"{"key":"osdWidth","value":"wide"}"#).is_err());
     }
 
