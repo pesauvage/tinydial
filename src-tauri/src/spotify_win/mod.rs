@@ -221,6 +221,13 @@ pub enum Setting {
 }
 
 impl Setting {
+    fn index(self) -> usize {
+        match self {
+            Setting::Shuffling => 0,
+            Setting::Repeating => 1,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Setting::Shuffling => "shuffling",
@@ -229,10 +236,33 @@ impl Setting {
     }
 }
 
-/// Whether Spotify shuffles, or repeats. Whether its media session reports
-/// them, and at once after a change, is to check on a PC.
+/// Whether Tinydial can read and change `setting`. Spotify's media session
+/// says it offers shuffle, yet always reads it off and ignores a change
+/// (PC, 12/12/2026): repeat only. The Spotify API can shuffle (SPEC §4).
+pub fn can_change(setting: Setting) -> bool {
+    setting == Setting::Repeating
+}
+
+/// After writing repeat, the value written stands for this long: the
+/// session reads the old one for 100 to 300 ms (PC, 12/12/2026), as
+/// AppleScript does on macOS.
+pub const SETTING_AUTHORITY: Duration = Duration::from_secs(2);
+
+/// The last value written to each [`Setting`], and when.
+static LAST_SETTING_WRITE: Mutex<[Option<(bool, Instant)>; 2]> = Mutex::new([None, None]);
+
+/// Whether Spotify shuffles, or repeats. Right after a write, the value
+/// written ([`SETTING_AUTHORITY`]).
 pub fn setting(setting: Setting) -> Result<bool, SpotifyError> {
     let start = Instant::now();
+    let written = LAST_SETTING_WRITE.lock().unwrap_or_else(PoisonError::into_inner)[setting.index()];
+    if let Some((value, at)) = written.filter(|(_, at)| start.saturating_duration_since(*at) < SETTING_AUTHORITY) {
+        if is_running() {
+            let ago = start.saturating_duration_since(at).as_millis();
+            debug!("spotify app: {} {value} (written {ago} ms ago, not read)", setting.name());
+            return Ok(value);
+        }
+    }
     let result = serialized(|| smtc::switch(&smtc::require_session()?, setting == Setting::Shuffling));
     match &result {
         Ok(on) => debug!("spotify app: {} {on} in {} ms", setting.name(), start.elapsed().as_millis()),
@@ -245,6 +275,8 @@ pub fn setting(setting: Setting) -> Result<bool, SpotifyError> {
 pub fn set_setting(setting: Setting, on: bool) -> Result<(), SpotifyError> {
     let start = Instant::now();
     let result = serialized(|| smtc::set_switch(&smtc::require_session()?, setting == Setting::Shuffling, on));
+    LAST_SETTING_WRITE.lock().unwrap_or_else(PoisonError::into_inner)[setting.index()] =
+        result.is_ok().then(|| (on, Instant::now()));
     log_command(&format!("set {} {on}", setting.name()), &result, start);
     result
 }

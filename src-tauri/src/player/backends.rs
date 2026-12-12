@@ -168,6 +168,10 @@ mod local {
         fn set_switch(&mut self, switch: Switch, on: bool) -> Result<(), Failure> {
             app::set_setting(setting(switch), on).map_err(failure)
         }
+
+        fn can_switch(&self, switch: Switch) -> bool {
+            app::can_change(setting(switch))
+        }
     }
 }
 

@@ -195,6 +195,7 @@ struct TargetStatus {
     shuffle: Option<bool>,
     repeat: Option<bool>,
     switches_locked: bool,
+    shuffle_locked: bool,
 }
 
 /// The series a pending discovery retry belongs to.
@@ -964,6 +965,7 @@ impl<P: Port> Controller<P> {
                     shown.shuffle = status.shuffle;
                     shown.repeat = status.repeat;
                     shown.switches_locked = status.switches_locked;
+                    shown.shuffle_locked = status.shuffle_locked;
                 }
             }
             Err(f) => {
@@ -1307,6 +1309,7 @@ impl<P: Port> Controller<P> {
             shuffle: status.shuffle,
             repeat: status.repeat,
             switches_locked: status.switches_locked,
+            shuffle_locked: status.shuffle_locked,
             error: self.last_error.clone(),
             automation_denied: self.automation_denied,
             local_network_denied: self.local_network_denied,

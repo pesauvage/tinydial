@@ -130,6 +130,8 @@ pub struct TrayView {
     /// Shuffle and repeat cannot be switched: a Spotify Connect group that
     /// the local app does not drive (SPEC §4).
     pub switches_locked: bool,
+    /// Shuffle alone cannot: Spotify on Windows (SPEC §4).
+    pub shuffle_locked: bool,
     /// The last error, until the next success (SPEC §5).
     pub error: Option<String>,
     /// The Automation permission for Spotify was refused (`-1743`).
@@ -221,8 +223,8 @@ pub fn menu_spec(view: &TrayView) -> MenuSpec {
         play_pause: if view.transport == Transport::Playing { PlayPauseLine::Pause } else { PlayPauseLine::Play },
         play_pause_enabled: controls,
         next_enabled: controls,
-        shuffle: switches && view.shuffle == Some(true),
-        shuffle_enabled: switches,
+        shuffle: switches && !view.shuffle_locked && view.shuffle == Some(true),
+        shuffle_enabled: switches && !view.shuffle_locked,
         repeat: switches && view.repeat == Some(true),
         repeat_enabled: switches,
     }
@@ -620,6 +622,14 @@ mod tests {
             "Spotify Connect takes the transport commands"
         );
         assert!(spec.volume_enabled && spec.mute_enabled);
+    }
+
+    #[test]
+    fn a_locked_shuffle_greys_shuffle_alone() {
+        let view = TrayView { shuffle: Some(true), repeat: Some(true), shuffle_locked: true, ..playing() };
+        let spec = menu_spec(&view);
+        assert!(!spec.shuffle_enabled && !spec.shuffle);
+        assert!(spec.repeat_enabled && spec.repeat);
     }
 
     #[test]

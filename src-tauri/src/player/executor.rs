@@ -202,6 +202,9 @@ pub struct Status {
     /// Shuffle and repeat cannot be switched from here: a Spotify Connect
     /// group that the local app does not drive (SPEC §4).
     pub switches_locked: bool,
+    /// Shuffle alone cannot: the local app drives it and cannot shuffle
+    /// (Spotify on Windows, SPEC §4).
+    pub shuffle_locked: bool,
 }
 
 /// The players, as read for the choice of the target.
@@ -280,6 +283,11 @@ pub trait SpotifyBackend: Send + 'static {
     /// `shuffling` or `repeating`.
     fn switch(&mut self, switch: Switch) -> Result<bool, Failure>;
     fn set_switch(&mut self, switch: Switch, on: bool) -> Result<(), Failure>;
+    /// Whether this app can read and change `switch` at all. Spotify on
+    /// Windows cannot shuffle through its media session (12/12/2026).
+    fn can_switch(&self, _switch: Switch) -> bool {
+        true
+    }
 }
 
 /// Position and track of the local app.
@@ -673,6 +681,9 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
 
     /// Shuffle or repeat of the local app, read then written the other way.
     fn switch_app(&mut self, switch: Switch) -> Result<bool, Failure> {
+        if !self.spotify.can_switch(switch) {
+            return Err(Failure::new(Text::SonosUnsupportedSource.get(), format!("the Spotify app cannot switch {switch:?} here")));
+        }
         let on = !self.spotify.switch(switch)?;
         self.spotify.set_switch(switch, on)?;
         Ok(on)
@@ -751,12 +762,15 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
                     let mode = if input || connect { None } else { s.play_mode(g).ok() };
                     let shuffle = mode.map(|m| Switch::Shuffle.of(m));
                     let repeat = mode.map(|m| Switch::Repeat.of(m));
-                    let status = Status { transport, track, volume, muted, shuffle, repeat, switches_locked: false };
+                    let status = Status { transport, track, volume, muted, shuffle, repeat, ..Status::default() };
                     Ok((status, connect))
                 })?;
                 if connect {
                     if self.app_drives(status.track.clone()) {
-                        status.shuffle = self.spotify.switch(Switch::Shuffle).ok();
+                        status.shuffle_locked = !self.spotify.can_switch(Switch::Shuffle);
+                        if !status.shuffle_locked {
+                            status.shuffle = self.spotify.switch(Switch::Shuffle).ok();
+                        }
                         status.repeat = self.spotify.switch(Switch::Repeat).ok();
                     } else {
                         status.switches_locked = true;
@@ -768,10 +782,11 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
                 let playing = self.spotify.playing()?;
                 let track = self.spotify.now_playing().ok().and_then(|now| now.track());
                 let volume = self.spotify.volume().ok();
-                let shuffle = self.spotify.switch(Switch::Shuffle).ok();
+                let shuffle_locked = !self.spotify.can_switch(Switch::Shuffle);
+                let shuffle = if shuffle_locked { None } else { self.spotify.switch(Switch::Shuffle).ok() };
                 let repeat = self.spotify.switch(Switch::Repeat).ok();
                 let transport = if playing { Transport::Playing } else { Transport::Paused };
-                Ok(Status { transport, track, volume, muted: None, shuffle, repeat, switches_locked: false })
+                Ok(Status { transport, track, volume, muted: None, shuffle, repeat, switches_locked: false, shuffle_locked })
             }
             Target::SpotifyApi(_) => Err(api_unavailable()),
         }
@@ -1000,6 +1015,8 @@ mod tests {
         track_id: Option<String>,
         shuffle: bool,
         repeat: bool,
+        /// Shuffle cannot be read or changed (Spotify on Windows).
+        no_shuffle: bool,
         /// Failure returned by the next command (not by reads).
         fail_next: Option<Failure>,
         calls: Calls,
@@ -1027,6 +1044,9 @@ mod tests {
     impl SpotifyBackend for FakeSpotify {
         fn is_running(&mut self) -> bool {
             self.running
+        }
+        fn can_switch(&self, switch: Switch) -> bool {
+            !(self.no_shuffle && switch == Switch::Shuffle)
         }
         fn playing(&mut self) -> Result<bool, Failure> {
             self.check("playing")?;
@@ -1834,6 +1854,20 @@ mod tests {
         let [Outcome::Muted(_, Err(f))] = outcomes.as_slice() else { panic!("{outcomes:?}") };
         assert_eq!(f.kind, FailureKind::SpotifyNotRunning);
         assert_eq!(h.calls(), ["spotify volume"]);
+    }
+
+    #[test]
+    fn an_app_that_cannot_shuffle_refuses_it_and_says_so() {
+        let spotify = FakeSpotify { running: true, no_shuffle: true, repeat: true, ..FakeSpotify::default() };
+        let mut h = Harness::new(spotify, None);
+        let t = Target::LocalSpotify;
+        let outcomes = h.run(Command::Switch(t.clone(), Switch::Shuffle));
+        assert!(matches!(&outcomes[..], [Outcome::Switched(_, Switch::Shuffle, Err(_))]), "{outcomes:?}");
+        assert!(h.calls().is_empty(), "nothing sent");
+        let outcomes = h.run(Command::Status(t));
+        let [Outcome::Status(_, Ok(status))] = &outcomes[..] else { panic!("{outcomes:?}") };
+        assert!(status.shuffle_locked && status.shuffle.is_none());
+        assert_eq!(status.repeat, Some(true));
     }
 
     #[test]

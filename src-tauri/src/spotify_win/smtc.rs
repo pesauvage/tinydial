@@ -107,6 +107,13 @@ pub fn playback(session: &Session) -> Result<Playback, SpotifyError> {
 pub fn switch(session: &Session, shuffle: bool) -> Result<bool, SpotifyError> {
     let what = if shuffle { "shuffle" } else { "repeat" };
     let info = session.GetPlaybackInfo().map_err(|e| SpotifyError::windows("playback info", &e))?;
+    if let Ok(controls) = info.Controls() {
+        debug!(
+            "spotify app: media session offers shuffle {:?}, repeat {:?}",
+            controls.IsShuffleEnabled().ok(),
+            controls.IsRepeatEnabled().ok()
+        );
+    }
     let value = if shuffle {
         info.IsShuffleActive().and_then(|value| value.Value())
     } else {

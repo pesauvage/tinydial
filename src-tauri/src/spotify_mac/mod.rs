@@ -367,6 +367,11 @@ pub fn setting(setting: Setting) -> Result<bool, SpotifyError> {
     result
 }
 
+/// Whether Tinydial can read and change `setting`: both, on macOS.
+pub fn can_change(_setting: Setting) -> bool {
+    true
+}
+
 /// Turns shuffle or repeat on or off.
 pub fn set_setting(setting: Setting, on: bool) -> Result<(), SpotifyError> {
     let start = Instant::now();
