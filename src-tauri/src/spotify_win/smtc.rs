@@ -11,6 +11,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
+use windows::Media::MediaPlaybackAutoRepeatMode as RepeatMode;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows_future::IAsyncOperation;
 
@@ -99,6 +100,36 @@ pub fn playback(session: &Session) -> Result<Playback, SpotifyError> {
         .and_then(|info| info.PlaybackStatus())
         .map_err(|e| SpotifyError::windows("playback info", &e))?;
     Ok(playback_from(status))
+}
+
+/// Whether Spotify shuffles (`shuffle`) or repeats, as its session tells.
+/// Repeat is on for the playlist and for one track alike.
+pub fn switch(session: &Session, shuffle: bool) -> Result<bool, SpotifyError> {
+    let what = if shuffle { "shuffle" } else { "repeat" };
+    let info = session.GetPlaybackInfo().map_err(|e| SpotifyError::windows("playback info", &e))?;
+    let value = if shuffle {
+        info.IsShuffleActive().and_then(|value| value.Value())
+    } else {
+        info.AutoRepeatMode().and_then(|value| value.Value()).map(|mode| mode != RepeatMode::None)
+    };
+    // Null when the session does not report it.
+    value.map_err(|e| SpotifyError::windows(&format!("{what} (not reported by Spotify's media session?)"), &e))
+}
+
+/// Turns shuffle (`shuffle`) or repeat (the playlist) on or off.
+pub fn set_switch(session: &Session, shuffle: bool, on: bool) -> Result<(), SpotifyError> {
+    let what = if shuffle { "change shuffle" } else { "change repeat" };
+    let request = if shuffle {
+        session.TryChangeShuffleActiveAsync(on)
+    } else {
+        session.TryChangeAutoRepeatModeAsync(if on { RepeatMode::List } else { RepeatMode::None })
+    }
+    .map_err(|e| SpotifyError::windows(what, &e))?;
+    if wait(request, what)? {
+        Ok(())
+    } else {
+        Err(SpotifyError::NotResponding(format!("{what}: refused by Spotify's media session")))
+    }
 }
 
 /// `Changing` is a track change, usually while playing; `Opened`, a track

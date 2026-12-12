@@ -1111,13 +1111,17 @@ fn volume_glyph(percent: u8) -> char {
     }]
 }
 
-/// Segoe Fluent Icons / MDL2: Play, Pause, Next, Previous.
+/// Segoe Fluent Icons / MDL2: Play, Pause, Next, Previous, Mute, Shuffle,
+/// RepeatAll.
 fn message_glyph(icon: OsdIcon) -> char {
     match icon {
         OsdIcon::Play => '\u{E768}',
         OsdIcon::Pause => '\u{E769}',
         OsdIcon::Next => '\u{E893}',
         OsdIcon::Previous => '\u{E892}',
+        OsdIcon::Muted => '\u{E74F}',
+        OsdIcon::Shuffle => '\u{E8B1}',
+        OsdIcon::Repeat => '\u{E8EE}',
     }
 }
 

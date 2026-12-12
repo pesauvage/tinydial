@@ -6,28 +6,36 @@ use super::{MenuSpec, PlayPauseLine};
 
 /// The menu's lines, in their order. The error and the title are there only
 /// when they have something to say (Tauri's menu inserts and removes them);
-/// two separators come after the player and after Next.
+/// three separators come after Mute, after Next and after Repeat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Line {
     Error,
     Track,
     Player,
+    /// « Son coupé », a check line (G1).
+    Mute,
     Previous,
     PlayPause,
     Next,
+    /// « Lecture aléatoire » and « Répétition », check lines (G1).
+    Shuffle,
+    Repeat,
     Settings,
     Log,
     Updates,
     Quit,
 }
 
-pub const LINES: [Line; 10] = [
+pub const LINES: [Line; 13] = [
     Line::Error,
     Line::Track,
     Line::Player,
+    Line::Mute,
     Line::Previous,
     Line::PlayPause,
     Line::Next,
+    Line::Shuffle,
+    Line::Repeat,
     Line::Settings,
     Line::Log,
     Line::Updates,
@@ -79,22 +87,28 @@ pub fn position(line: Line, error: bool, track: bool) -> u32 {
         Line::Error => 0,
         Line::Track => u32::from(error),
         Line::Player => above,
-        // A separator after the player.
-        Line::Previous => above + 2,
-        Line::PlayPause => above + 3,
-        Line::Next => above + 4,
+        Line::Mute => above + 1,
+        // A separator after Mute.
+        Line::Previous => above + 3,
+        Line::PlayPause => above + 4,
+        Line::Next => above + 5,
         // A separator after Next.
-        Line::Settings => above + 6,
-        Line::Log => above + 7,
-        Line::Updates => above + 8,
-        Line::Quit => above + 9,
+        Line::Shuffle => above + 7,
+        Line::Repeat => above + 8,
+        // A separator after Repeat.
+        Line::Settings => above + 10,
+        Line::Log => above + 11,
+        Line::Updates => above + 12,
+        Line::Quit => above + 13,
     }
 }
 
-/// The icon of `line` and its colour.
-pub fn icon(line: Line, spec: &MenuSpec) -> (char, Ink) {
+/// The icon of `line` and its colour; none for the check lines, which show
+/// their check mark (as on macOS, SPEC §6).
+pub fn icon(line: Line, spec: &MenuSpec) -> Option<(char, Ink)> {
     let command = |enabled| if enabled { Ink::Text } else { Ink::Disabled };
-    match line {
+    Some(match line {
+        Line::Mute | Line::Shuffle | Line::Repeat => return None,
         Line::Error => (WARNING, Ink::Warning),
         // Information, not commands: greyed by Windows.
         Line::Track => (MUSIC_NOTE, Ink::Disabled),
@@ -109,7 +123,7 @@ pub fn icon(line: Line, spec: &MenuSpec) -> (char, Ink) {
         Line::Log => (DOCUMENT, Ink::Text),
         Line::Updates => (DOWNLOAD, Ink::Text),
         Line::Quit => (POWER, Ink::Text),
-    }
+    })
 }
 
 /// `text` as a Win32 menu shows it as is: `&` doubled (alone, it underlines
@@ -143,7 +157,7 @@ mod tests {
 
     fn playing() -> TrayView {
         TrayView {
-            header: Header::Target { name: "Spotify".into(), volume: Some(40) },
+            header: Header::Target { name: "Spotify".into(), volume: Some(40), muted: false },
             track: Some(NowPlaying { title: "Titre".into(), artist: None }),
             transport: Transport::Playing,
             ..TrayView::default()
@@ -153,16 +167,17 @@ mod tests {
     #[test]
     fn positions_follow_the_optional_lines() {
         assert_eq!(position(Line::Player, false, false), 0);
-        assert_eq!(position(Line::Previous, false, false), 2, "after the separator");
-        assert_eq!(position(Line::Quit, false, false), 9);
+        assert_eq!(position(Line::Mute, false, false), 1);
+        assert_eq!(position(Line::Previous, false, false), 3, "after the separator");
+        assert_eq!(position(Line::Quit, false, false), 13);
         assert_eq!(position(Line::Track, false, true), 0);
         assert_eq!(position(Line::Player, false, true), 1);
         assert_eq!(position(Line::Track, true, true), 1);
-        assert_eq!(position(Line::Next, true, true), 6);
-        assert_eq!(position(Line::Settings, true, false), 7);
-        // Every line shown: positions 0 to 11 but the two separators.
+        assert_eq!(position(Line::Next, true, true), 7);
+        assert_eq!(position(Line::Settings, true, false), 11);
+        // Every line shown: positions 0 to 15 but the three separators.
         let all: Vec<u32> = LINES.iter().map(|&line| position(line, true, true)).collect();
-        assert_eq!(all, [0, 1, 2, 4, 5, 6, 8, 9, 10, 11]);
+        assert_eq!(all, [0, 1, 2, 3, 5, 6, 7, 9, 10, 12, 13, 14, 15]);
     }
 
     #[test]
@@ -177,14 +192,17 @@ mod tests {
     #[test]
     fn icons_follow_the_state() {
         let spec = menu_spec(&playing());
-        assert_eq!(icon(Line::PlayPause, &spec), (PAUSE, Ink::Text));
-        assert_eq!(icon(Line::Next, &spec), (NEXT, Ink::Text));
-        assert_eq!(icon(Line::Player, &spec), (SPEAKERS, Ink::Disabled));
+        assert_eq!(icon(Line::PlayPause, &spec), Some((PAUSE, Ink::Text)));
+        assert_eq!(icon(Line::Next, &spec), Some((NEXT, Ink::Text)));
+        assert_eq!(icon(Line::Player, &spec), Some((SPEAKERS, Ink::Disabled)));
         let none = menu_spec(&TrayView::default());
-        assert_eq!(icon(Line::PlayPause, &none), (PLAY, Ink::Disabled), "greyed without a player");
-        assert_eq!(icon(Line::Previous, &none), (PREVIOUS, Ink::Disabled));
-        assert_eq!(icon(Line::Quit, &none), (POWER, Ink::Text));
-        assert_eq!(icon(Line::Error, &none), (WARNING, Ink::Warning));
+        assert_eq!(icon(Line::PlayPause, &none), Some((PLAY, Ink::Disabled)), "greyed without a player");
+        assert_eq!(icon(Line::Previous, &none), Some((PREVIOUS, Ink::Disabled)));
+        assert_eq!(icon(Line::Quit, &none), Some((POWER, Ink::Text)));
+        assert_eq!(icon(Line::Error, &none), Some((WARNING, Ink::Warning)));
+        for line in [Line::Mute, Line::Shuffle, Line::Repeat] {
+            assert_eq!(icon(line, &spec), None, "{line:?}: its check mark");
+        }
     }
 
     #[test]

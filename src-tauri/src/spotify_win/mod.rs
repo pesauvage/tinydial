@@ -212,6 +212,43 @@ pub fn set_volume(target: u8) -> Result<(), SpotifyError> {
     result
 }
 
+/// Shuffle or repeat, Spotify's two switches (SPEC §4 *Couper le son,
+/// lecture aléatoire et répétition*), through its media session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Shuffling,
+    Repeating,
+}
+
+impl Setting {
+    fn name(self) -> &'static str {
+        match self {
+            Setting::Shuffling => "shuffling",
+            Setting::Repeating => "repeating",
+        }
+    }
+}
+
+/// Whether Spotify shuffles, or repeats. Whether its media session reports
+/// them, and at once after a change, is to check on a PC.
+pub fn setting(setting: Setting) -> Result<bool, SpotifyError> {
+    let start = Instant::now();
+    let result = serialized(|| smtc::switch(&smtc::require_session()?, setting == Setting::Shuffling));
+    match &result {
+        Ok(on) => debug!("spotify app: {} {on} in {} ms", setting.name(), start.elapsed().as_millis()),
+        Err(e) => log_failure(setting.name(), e, start),
+    }
+    result
+}
+
+/// Turns shuffle or repeat on or off.
+pub fn set_setting(setting: Setting, on: bool) -> Result<(), SpotifyError> {
+    let start = Instant::now();
+    let result = serialized(|| smtc::set_switch(&smtc::require_session()?, setting == Setting::Shuffling, on));
+    log_command(&format!("set {} {on}", setting.name()), &result, start);
+    result
+}
+
 /// Toggles play/pause.
 pub fn play_pause() -> Result<(), SpotifyError> {
     command("play/pause", smtc::Command::PlayPause)

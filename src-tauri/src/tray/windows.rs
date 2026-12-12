@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use tauri::image::Image;
-use tauri::menu::{ContextMenu, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, ContextMenu, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent};
 use tauri::{AppHandle, Wry};
 use tauri_plugin_global_shortcut::Shortcut;
@@ -58,7 +58,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::windows_icon::{self, ORANGE_ON_DARK, ORANGE_ON_LIGHT};
 use super::windows_menu::{self as lines, Ink, Line, LINES};
-use super::{shortcut_text, updates_text, IconChoice, MenuSpec, PlayPauseLine, TrayEvent};
+use super::{shortcut_text, IconChoice, MenuSpec, PlayPauseLine, TrayEvent};
 use crate::messages::Text;
 use crate::shortcuts::Action;
 use crate::win_theme;
@@ -230,16 +230,19 @@ struct Tray {
     error: MenuItem<Wry>,
     track: MenuItem<Wry>,
     player: MenuItem<Wry>,
+    mute: CheckMenuItem<Wry>,
     previous: MenuItem<Wry>,
     play_pause: MenuItem<Wry>,
     next: MenuItem<Wry>,
+    shuffle: CheckMenuItem<Wry>,
+    repeat: CheckMenuItem<Wry>,
     error_shown: bool,
     track_shown: bool,
     shown: Option<MenuSpec>,
-    /// Previous, Play/Pause and Next's shortcuts, and as they are written:
-    /// again at each opening, the keyboard layout may have changed.
-    shortcuts: [Option<Shortcut>; 3],
-    shortcut_texts: [Option<String>; 3],
+    /// The shortcuts of the commands ([`COMMANDS`]), and as they are
+    /// written: again at each opening, the keyboard layout may have changed.
+    shortcuts: [Option<Shortcut>; 6],
+    shortcut_texts: [Option<String>; 6],
     look: Look,
     painter: Option<Painter>,
     /// The menu's icons for [`Self::look`], made on demand.
@@ -273,7 +276,12 @@ fn with_tray(change: impl FnOnce(&mut Tray)) -> bool {
     })
 }
 
-pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn(TrayEvent) + Send>) -> tauri::Result<()> {
+/// The menu's commands that have a shortcut, in the order of
+/// [`Tray::shortcuts`].
+const COMMANDS: [Action; 6] =
+    [Action::PrevTrack, Action::PlayPause, Action::NextTrack, Action::Mute, Action::Shuffle, Action::Repeat];
+
+pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + Send>) -> tauri::Result<()> {
     let app = tray.app_handle();
     let item = |id: &str, text: &str, enabled: bool| MenuItem::with_id(app, id, text, enabled, None::<&str>);
     let error = item("error", "", false)?;
@@ -282,18 +290,26 @@ pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn
     let previous = item("previous", Text::Previous.get(), false)?;
     let play_pause = item("play_pause", Text::Play.get(), false)?;
     let next = item("next", Text::Next.get(), false)?;
+    let check = |id: &str, text: &str| CheckMenuItem::with_id(app, id, text, false, false, None::<&str>);
+    let mute = check("mute", Text::MenuMute.get())?;
+    let shuffle = check("shuffle", Text::Shuffle.get())?;
+    let repeat = check("repeat", Text::Repeat.get())?;
     let settings = item("settings", Text::Settings.get(), true)?;
     let log = item("open_log", Text::OpenLog.get(), true)?;
-    let updates = item("updates", &lines::menu_text(&updates_text(version)), true)?;
+    let updates = item("updates", Text::Updates.get(), true)?;
     let quit = item("quit", Text::Quit.get(), true)?;
     let menu = Menu::with_items(
         app,
         &[
             &player,
+            &mute,
             &PredefinedMenuItem::separator(app)?,
             &previous,
             &play_pause,
             &next,
+            &PredefinedMenuItem::separator(app)?,
+            &shuffle,
+            &repeat,
             &PredefinedMenuItem::separator(app)?,
             &settings,
             &log,
@@ -313,6 +329,16 @@ pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn
             "previous" => TrayEvent::Command(Action::PrevTrack),
             "play_pause" => TrayEvent::Command(Action::PlayPause),
             "next" => TrayEvent::Command(Action::NextTrack),
+            "mute" | "shuffle" | "repeat" => {
+                // Windows checks the line at the click: the player's answer
+                // decides, the line shows the state known until then.
+                with_tray(Tray::restore_checks);
+                match event.id().as_ref() {
+                    "mute" => TrayEvent::Command(Action::Mute),
+                    "shuffle" => TrayEvent::Command(Action::Shuffle),
+                    _ => TrayEvent::Command(Action::Repeat),
+                }
+            }
             "settings" => TrayEvent::Settings,
             "open_log" => TrayEvent::OpenLog,
             "updates" => TrayEvent::Updates,
@@ -340,14 +366,17 @@ pub fn install(tray: &tauri::tray::TrayIcon, version: &str, on_event: Box<dyn Fn
             error,
             track,
             player,
+            mute,
             previous,
             play_pause,
             next,
+            shuffle,
+            repeat,
             error_shown: false,
             track_shown: false,
             shown: None,
-            shortcuts: [None, None, None],
-            shortcut_texts: [None, None, None],
+            shortcuts: [None; 6],
+            shortcut_texts: Default::default(),
             look,
             painter,
             bitmaps: HashMap::new(),
@@ -419,7 +448,7 @@ pub fn set_shortcuts(shortcuts: Vec<(Action, Shortcut)>) {
         return;
     }
     with_tray(|tray| {
-        for (index, action) in [Action::PrevTrack, Action::PlayPause, Action::NextTrack].into_iter().enumerate() {
+        for (index, action) in COMMANDS.into_iter().enumerate() {
             tray.shortcuts[index] = shortcuts.iter().find(|(a, _)| *a == action).map(|(_, s)| *s);
         }
         tray.write_shortcuts();
@@ -494,23 +523,43 @@ impl Tray {
         self.previous.set_enabled(spec.previous_enabled)?;
         self.next.set_enabled(spec.next_enabled)?;
         self.play_pause.set_enabled(spec.play_pause_enabled)?;
+        self.mute.set_enabled(spec.mute_enabled)?;
+        self.shuffle.set_enabled(spec.shuffle_enabled)?;
+        self.repeat.set_enabled(spec.repeat_enabled)?;
+        self.set_checks(spec)?;
         self.write_commands(spec)
     }
 
-    /// Previous, Play/Pause and Next, with their shortcuts.
+    /// « Son coupé », « Lecture aléatoire » and « Répétition » as `spec`
+    /// has them.
+    fn set_checks(&self, spec: &MenuSpec) -> tauri::Result<()> {
+        self.mute.set_checked(spec.muted)?;
+        self.shuffle.set_checked(spec.shuffle)?;
+        self.repeat.set_checked(spec.repeat)
+    }
+
+    /// Sets the check lines back to the state shown, after a click.
+    fn restore_checks(&mut self) {
+        if let Some(spec) = &self.shown {
+            if let Err(e) = self.set_checks(spec) {
+                warn!("tray menu: cannot set a check line: {e}");
+            }
+        }
+    }
+
+    /// The commands ([`COMMANDS`]), with their shortcuts.
     fn write_commands(&self, spec: &MenuSpec) -> tauri::Result<()> {
         let play_pause = match spec.play_pause {
             PlayPauseLine::Play => Text::Play.get(),
             PlayPauseLine::Pause => Text::Pause.get(),
         };
-        let commands = [(&self.previous, Text::Previous.get()), (&self.play_pause, play_pause), (&self.next, Text::Next.get())];
-        for (index, (item, name)) in commands
-            .into_iter()
-            .enumerate()
-        {
-            item.set_text(lines::with_shortcut(name, self.shortcut_texts[index].as_deref()))?;
-        }
-        Ok(())
+        let text = |index: usize, name: &str| lines::with_shortcut(name, self.shortcut_texts[index].as_deref());
+        self.previous.set_text(text(0, Text::Previous.get()))?;
+        self.play_pause.set_text(text(1, play_pause))?;
+        self.next.set_text(text(2, Text::Next.get()))?;
+        self.mute.set_text(text(3, Text::MenuMute.get()))?;
+        self.shuffle.set_text(text(4, Text::Shuffle.get()))?;
+        self.repeat.set_text(text(5, Text::Repeat.get()))
     }
 
     /// Writes the shortcuts as the keyboard layout names them now, if that
@@ -536,7 +585,7 @@ impl Tray {
             if !lines::shown(line, spec) {
                 continue;
             }
-            let (glyph, ink) = lines::icon(line, spec);
+            let Some((glyph, ink)) = lines::icon(line, spec) else { continue };
             let Some(bitmap) = self.bitmap(glyph, ink) else { continue };
             let info = MENUITEMINFOW {
                 cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
