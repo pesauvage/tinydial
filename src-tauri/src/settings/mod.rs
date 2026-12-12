@@ -943,10 +943,13 @@ mod tests {
         assert_eq!(capture_problem(&CaptureError::NeedsModifier, Lang::Fr), "Ajoutez Ctrl, Alt ou Win.");
         assert_eq!(capture_problem(&CaptureError::Taken(Action::PrevTrack), Lang::Fr), "Déjà utilisé par « Précédent ».");
         let media = CaptureError::Invalid(ShortcutError::MediaKey("MediaPlayPause".into()));
-        assert_eq!(
-            capture_problem(&media, Lang::En),
+        // Windows has no media keys setting (G2 is macOS only).
+        let expected = if Platform::CURRENT == Platform::Windows {
+            "Media keys aren't supported."
+        } else {
             "Media keys aren't shortcuts: turn on “Keyboard media keys” below the list."
-        );
+        };
+        assert_eq!(capture_problem(&media, Lang::En), expected);
     }
 
     #[test]
