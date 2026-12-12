@@ -363,7 +363,13 @@ sur macOS, un raccourci global maintenu ne produit **qu'un** `Pressed` puis un
 `Released`, sans aucune répétition de l'OS. Tinydial répète donc lui-même :
 - uniquement pour Volume + et Volume − ;
 - délai et cadence de répétition de l'utilisateur (`NSEvent.keyRepeatDelay` et
-  `keyRepeatInterval` ; mesuré : 500 ms puis ~87 ms) ;
+  `keyRepeatInterval` ; mesuré : 500 ms puis ~87 ms), **jamais plus vite que la cadence
+  par défaut du Mac (12 par seconde, 83 ms)**, sur les deux systèmes (décision de
+  l'utilisateur, C1 sur le PC, 08/12/2026 : les 30 par seconde de Windows étaient trop
+  rapides pour le volume ; « un comportement identique » sur Mac et PC). Les répétitions
+  sont calées sur l'heure prévue, et non sur l'heure réelle du minuteur : le minuteur
+  de Windows, arrondi au tick de 15,6 ms, garde ainsi la cadence moyenne (sans cela,
+  33 ms devenaient 47 ms) ; un minuteur en retard ne rattrape pas en rafale ;
 - arrêt au `Released`, ou dès qu'un modificateur du raccourci est relâché (macOS ne
   signale pas ce relâchement : vérifié à chaque répétition via
   `NSEvent.modifierFlags`), avec un arrêt de sécurité après 10 s ;
@@ -375,6 +381,15 @@ sur macOS, un raccourci global maintenu ne produit **qu'un** `Pressed` puis un
   clavier (`SPI_GETKEYBOARDDELAY`, 250 ms à 1 s ; `SPI_GETKEYBOARDSPEED`, ~2,5 à 30 par
   seconde ; par défaut 500 ms puis ~33 ms, soit une cadence ~2,6 fois celle du Mac),
   relus à chaque appui ; modificateurs lus par `GetAsyncKeyState`.
+  - Testé sur le PC (C1, 08/12/2026) : avec le plafond, 500 ms puis un pas toutes les
+    84 ms en moyenne (76 à 95 ms), arrêt net au relâchement ✅.
+  - **Défaut** : quand la fenêtre au premier plan appartient à une app lancée **en
+    administrateur** (vu avec ATK HUB), Windows cache l'état du clavier à Tinydial
+    (UIPI) : `GetAsyncKeyState` donne 0 pour toutes les touches, le plugin envoie
+    `Released` aussitôt, et la touche maintenue ne fait qu'**un pas**. Le raccourci
+    lui-même marche. Décision de l'utilisateur : corriger après les gestes du PC, en
+    laissant Windows répéter le raccourci (sans `MOD_NOREPEAT`), ce qui vaut pour toute
+    app administrateur.
 
 ### App Spotify locale
 Validé sur macOS par le spike (§9, étape 0). Windows : à valider en tâche C2 (§9).
