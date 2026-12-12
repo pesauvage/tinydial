@@ -245,6 +245,11 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
 ## Décisions de l'utilisateur
 - Langue : essai en anglais seulement sur ce PC (Windows y est en anglais), pas
   d'essai en français.
+- 12/12 : essais allégés. Non testés, risque jugé faible : contraste élevé,
+  variantes de l'essai acrylique (clic traversant, mode clair, transparence
+  coupée), verrouillage seul (Win+L ; veille et réveil vus), mesures fines de
+  hauteur et de mise en page des Réglages. Gardés : Réglages en version courte,
+  installeur, Sonos.
 
 ## Changements de spec proposés
 
