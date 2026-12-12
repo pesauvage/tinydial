@@ -242,9 +242,35 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
 - 7b4960e : répétition du volume plafonnée à la cadence du Mac, calée sur l'heure
   prévue.
 
+## Fusion de dev (G1, 12/12) et essais
+- Fusion de `dev` (1c5711c) : commit c018fc7 ; G1 porté sous Windows (99fd0e1) :
+  lignes à coche du menu natif (Mute, Shuffle, Repeat, sans icône, avec leur
+  raccourci), « Check for Updates… », icônes de bulle Mute (E74F), Shuffle (E8B1),
+  Repeat (E8EE), aléatoire et répétition de Spotify par SMTC. Pas de curseur de volume
+  dans le menu natif (rien pour l'instant, §6). 372 tests verts sur le PC.
+- Volume Sonos depuis le PC (Sonos réactivées) : Arc Ultra (télé) 15 → 20 → 15 %,
+  écriture 156 à 170 ms après la touche ✅ (la question de l'utilisateur).
+- Menu réel, Arc Ultra sur la télé (`menu-g1-tv.png`) : Mute actif ; Previous, Play,
+  Next, Shuffle et Repeat grisés ✅. Mute par le menu : sourdine en 28 ms, bulle
+  « Muted », en-tête « · muted », Mute coché (`menu-g1-muted.png`) ; second clic : son
+  et bulle 15 % ✅.
+- Spotify du PC par SMTC : la répétition se lit et s'écrit ; la valeur relue change
+  100 à 300 ms après l'écriture (valeur écrite gardée 2 s, comme sur Mac).
+  L'aléatoire : la session dit l'offrir, mais le lit toujours éteint (bouton vert dans
+  Spotify) et ignore l'écriture ❌. Décision : « Lecture aléatoire » grisée quand la
+  cible est le Spotify du PC (commit 9d0c696, testé en unitaire ; pas vu en vrai, la
+  télé gardait la cible). L'API Spotify pourra le faire.
+- ❌ (commun aux deux systèmes) : l'Arc Ultra sur l'entrée TV se dit `PLAYING` même
+  télé en pause, puis éteinte : la règle 1 la garde comme cible, et le Spotify de
+  l'ordinateur en lecture ne l'est jamais.
+
 ## Décisions de l'utilisateur
 - Langue : essai en anglais seulement sur ce PC (Windows y est en anglais), pas
   d'essai en français.
+- 12/12 : « Lecture aléatoire » grisée pour le Spotify du PC (SMTC ne la gère pas).
+- 12/12 : un groupe sur l'entrée TV ou ligne ne compte « en lecture » que si rien
+  d'autre ne joue : le Spotify de l'ordinateur en lecture passe devant (à porter dans
+  la règle 1 du §1, commun aux deux systèmes ; non codé ici).
 - 12/12 : essais allégés. Non testés, risque jugé faible : contraste élevé,
   variantes de l'essai acrylique (clic traversant, mode clair, transparence
   coupée), verrouillage seul (Win+L ; veille et réveil vus), mesures fines de
@@ -252,5 +278,11 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
   installeur, Sonos.
 
 ## Changements de spec proposés
+- §1 *Cible des commandes*, règle 1 : exclure l'entrée TV et l'entrée ligne tant que
+  l'app Spotify locale joue (décision du 12/12 ci-dessus).
+- §4 *Couper le son, lecture aléatoire et répétition*, Windows : répétition par SMTC
+  (relue en retard, valeur écrite gardée 2 s) ; aléatoire impossible par SMTC, ligne
+  grisée, possible par l'API.
+- §6 : pas de curseur de volume dans le menu natif de Windows pour l'instant.
 
 ## Gênes pour l'usage quotidien (pour C5)
