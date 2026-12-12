@@ -51,9 +51,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, FindWindowW, PostMessageW, RegisterClassExW, SetMenuItemInfoW, HMENU,
-    MENUITEMINFOW, MIIM_BITMAP, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, FindWindowW, KillTimer, PostMessageW, RegisterClassExW, SetMenuItemInfoW,
+    SetTimer, HMENU, MENUITEMINFOW, MIIM_BITMAP, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use super::windows_icon::{self, ORANGE_ON_DARK, ORANGE_ON_LIGHT};
@@ -66,6 +66,12 @@ use crate::win_theme;
 /// Posted to the hidden window when the theme changed while the tray was
 /// busy: look again.
 const WM_LOOK_AGAIN: u32 = WM_APP + 1;
+
+/// Timers that look again a while after a scale or display change: the
+/// broadcast comes before Explorer moves the taskbar to its new scale, so a
+/// look at once still reads the old one (PC, 12/12: the icon stayed one
+/// scale behind). Each fires once, in milliseconds.
+const LOOK_LATER: [(usize, u32); 2] = [(1, 700), (2, 2500)];
 
 /// A menu icon is 16 px at 100 %.
 const MENU_ICON: u32 = 16;
@@ -658,11 +664,20 @@ fn follow_theme() {
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if matches!(message, WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE) {
+        for (id, delay) in LOOK_LATER {
+            unsafe { SetTimer(Some(hwnd), id, delay, None) };
+        }
+    }
     let changed = match message {
         // Sent when the Windows mode (or the accent) changes.
         WM_SETTINGCHANGE if lparam.0 != 0 => {
             let area = unsafe { PCWSTR(lparam.0 as *const u16).to_string() }.unwrap_or_default();
             area == "ImmersiveColorSet"
+        }
+        WM_TIMER if LOOK_LATER.iter().any(|&(id, _)| id == wparam.0) => {
+            let _ = unsafe { KillTimer(Some(hwnd), wparam.0) };
+            true
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE | WM_LOOK_AGAIN => true,
         _ => false,
@@ -671,7 +686,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
         // Busy (a broadcast dispatched while the tray changes): later.
         let _ = unsafe { PostMessageW(Some(hwnd), WM_LOOK_AGAIN, WPARAM(0), LPARAM(0)) };
     }
-    if message == WM_LOOK_AGAIN {
+    if message == WM_LOOK_AGAIN || (message == WM_TIMER && changed) {
         return LRESULT(0);
     }
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
