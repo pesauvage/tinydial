@@ -12,7 +12,7 @@
 //! running after the permission is removed can freeze the keyboard and the
 //! mouse of the whole Mac (Apple forums, thread 844416), so it goes as soon
 //! as the permission does. Without a tap (permission missing), every 5 s, to
-//! see it granted. Each check asks TCC ([`trusted`]).
+//! see it granted. Each check asks WindowServer ([`trusted`]).
 //!
 //! Core Audio's process objects (macOS 14.2+, no permission) tell whether
 //! Spotify, or another app, sends sound to this Mac's output ([`outputs`]).
@@ -32,7 +32,7 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventMask, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy,
-    CGEventType, CGPreflightListenEventAccess, CGPreflightPostEventAccess,
+    CGEventType,
 };
 use objc2_foundation::{NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSProcessInfo, NSString};
 use tracing::{debug, error, info, warn};
@@ -56,44 +56,44 @@ extern "C" {
     static kAXTrustedCheckOptionPrompt: *const c_void;
 }
 
-/// What macOS answers, three ways, about the permission. Each keeps an
-/// answer of its own (12/12/2026): `AXIsProcessTrusted` asks TCC again only
+/// Tinydial may run an active tap, as WindowServer says now: it creates
+/// one that receives no event, then drops it (0.05 ms).
+///
+/// Not `AXIsProcessTrusted`: it keeps its answer and asks TCC again only
 /// when the list's notification comes, which can be before TCC has the
-/// change (it kept "granted" after a removal); posting events kept "refused"
-/// after the permission was given. Which one follows the list: being
-/// measured (G2, 12/12/2026).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Reads {
-    ax: bool,
-    post: bool,
-    listen: bool,
-}
-
-impl Reads {
-    fn now() -> Self {
-        Self {
-            // SAFETY: no arguments; asks TCC, or answers from its cache.
-            ax: unsafe { AXIsProcessTrusted() != 0 },
-            post: CGPreflightPostEventAccess(),
-            listen: CGPreflightListenEventAccess(),
-        }
-    }
-
-    /// Without a tap, any "granted" is worth a try: WindowServer checks the
-    /// permission itself when the tap is created. With one, any "refused"
-    /// removes it.
-    fn permitted(self, tap: bool) -> bool {
-        if tap {
-            self.ax && self.post
-        } else {
-            self.ax || self.post
-        }
-    }
-}
-
-/// Tinydial has the Accessibility permission, as far as macOS tells.
+/// change; after a removal it kept saying "granted" and the tap stayed.
+/// Nor `CGPreflightPostEventAccess`: it kept the "refused" of the launch
+/// after the permission was given. WindowServer saw both changes
+/// (12/12/2026, macOS 27.2).
 pub fn trusted() -> bool {
-    Reads::now().permitted(false)
+    // SAFETY: no data for the callback, which never runs (no event).
+    let probe = unsafe {
+        CGEvent::tap_create(
+            CGEventTapLocation::SessionEventTap,
+            CGEventTapPlacement::TailAppendEventTap,
+            CGEventTapOptions::Default,
+            0,
+            Some(on_probe),
+            null_mut(),
+        )
+    };
+    probe.map(|port| port.invalidate()).is_some()
+}
+
+/// The probe's callback: no event reaches it, and any would pass.
+unsafe extern "C-unwind" fn on_probe(
+    _proxy: CGEventTapProxy,
+    _kind: CGEventType,
+    event: NonNull<CGEvent>,
+    _info: *mut c_void,
+) -> *mut CGEvent {
+    event.as_ptr()
+}
+
+/// `AXIsProcessTrusted`, for the log only (see [`trusted`]).
+fn ax_trusted() -> bool {
+    // SAFETY: no arguments; asks TCC, or answers from its cache.
+    unsafe { AXIsProcessTrusted() != 0 }
 }
 
 /// The running macOS's major version (27 for 27.2).
@@ -224,7 +224,7 @@ fn run(shared: Arc<Shared>) {
     *shared.run_loop.lock().unwrap_or_else(PoisonError::into_inner) = Some(RunLoop(run_loop.clone()));
     let mut tap: Option<Installed> = None;
     let mut blocked: Option<bool> = None;
-    let mut last: Option<(Reads, Option<bool>)> = None;
+    let mut last: Option<(bool, bool, Option<bool>)> = None;
     let report = |blocked: &mut Option<bool>, now: bool| {
         if *blocked != Some(now) {
             *blocked = Some(now);
@@ -244,16 +244,13 @@ fn run(shared: Arc<Shared>) {
             }
             control.poked = false;
         }
-        let reads = Reads::now();
+        let permitted = trusted();
         let running = tap.as_ref().map(|installed| CGEvent::tap_is_enabled(&installed.port));
-        if last != Some((reads, running)) {
-            last = Some((reads, running));
-            debug!(
-                "media keys: AXIsProcessTrusted {}, post events {}, listen events {}, tap {running:?}",
-                reads.ax, reads.post, reads.listen
-            );
+        let ax = ax_trusted();
+        if last != Some((permitted, ax, running)) {
+            last = Some((permitted, ax, running));
+            debug!("media keys: WindowServer allows a tap {permitted}, AXIsProcessTrusted {ax}, tap {running:?}");
         }
-        let permitted = reads.permitted(tap.is_some());
         let step = next_move(permitted, running);
         match step {
             Move::Install => tap = Installed::new(&shared, &run_loop),
@@ -587,19 +584,6 @@ mod tests {
         assert!(RECHECK_AFTER < GUARD_EVERY);
         assert_eq!(next_check(true, false), GUARD_EVERY);
         assert_eq!(next_check(false, false), WAIT_EVERY);
-    }
-
-    #[test]
-    fn any_refusal_removes_the_tap_and_any_grant_tries_one() {
-        let reads = |ax, post| Reads { ax, post, listen: false };
-        // With a tap: both must still say granted.
-        assert!(reads(true, true).permitted(true));
-        assert!(!reads(true, false).permitted(true));
-        assert!(!reads(false, true).permitted(true));
-        // Without: one is enough to try, WindowServer decides.
-        assert!(reads(true, false).permitted(false));
-        assert!(reads(false, true).permitted(false));
-        assert!(!reads(false, false).permitted(false));
     }
 
     #[test]
