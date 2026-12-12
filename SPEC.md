@@ -187,6 +187,12 @@ Côté API Spotify :
   permission.
 - `reqwest` (rustls, **timeout de 5 s** par requête), `serde` + `toml`, `tracing` pour les
   logs.
+- **Mises à jour** (G3) : `tauri-plugin-updater` 2.x, sans ses features par défaut
+  (qui prennent rustls avec *ring*). TLS : rustls avec **aws-lc-rs** et les certificats
+  du système (`rustls-platform-verifier`), par la feature `rustls` de `reqwest` : la
+  pile du mode API (E1), partagée. Binaire release +1,5 Mo (4,9 → 6,4 Mo ; +0,8 Mo
+  compressé). macOS seulement en G3 : depuis le Mac, le `cargo check` Windows ne compile
+  ni aws-lc-rs ni ring (en-têtes MSVC absents) ; C l'ajoute sous Windows.
 - **App Spotify locale** :
   - macOS : **Apple Events envoyés directement** depuis le processus
     (`NSAppleEventDescriptor sendEventWithOptions:timeout:error:`, codes tirés de
@@ -915,7 +921,7 @@ que l'OSD soit activé ou non.
   Répétition
 ──────────────
 ⚙ Réglages…                 ⌘,
-⇩ Mises à jour…                       (ouvre la page Releases GitHub ; version dans Réglages)
+⇩ Mises à jour…                       (vérifie tout de suite, G3 ; version dans Réglages)
 ⏻ Quitter                   ⌘Q
 ```
 - Une icône SF Symbol (image *template*) sur chaque ligne : `music.note`, `hifispeaker`,
@@ -962,6 +968,14 @@ que l'OSD soit activé ou non.
 - **Largeur du menu** (choix de l'utilisateur en G1, en deux temps) : la colonne des
   titres prend la ligne la plus longue, celle des raccourcis le plus large (« ⌃⌥⌘
   Espace »), et le curseur remplit le reste.
+  - **Mises à jour** (G3, §8 *Releases*) : la ligne vérifie tout de suite, même si le
+    réglage des mises à jour est désactivé. Quand une version est téléchargée et
+    vérifiée, elle devient « Installer la version x.y.z et relancer » : un clic
+    installe et relance (~1 s). Pendant la vérification et le téléchargement, la ligne le
+    dit et est grisée. Une vérification demandée répond par une bulle (à jour, version
+    prête, erreur) ; une vérification automatique ne dit rien, sauf la ligne
+    « Installer… ». Textes (`messages.rs`, français et anglais) validés par
+    l'utilisateur le 12/12/2026.
   - La ligne des mises à jour dit seulement « Mises à jour… » (« Check for
     Updates… ») ; la version est dans Réglages → Général.
   - **Largeur fixe** : titre, artiste et nom du lecteur sont des lignes dessinées par
@@ -1259,6 +1273,10 @@ applications, comme les autres fenêtres ; la bulle et le menu suivent le mode W
     - **pas de réglage de transparence** : la bulle suit le réglage « Liquid Glass » et
       « Réduire la transparence » du système (§5).
   - lancement au démarrage ;
+  - « Rechercher les mises à jour automatiquement » (G3, **défaut oui**, choix de
+    l'utilisateur, 12/12/2026) : une fois par jour, sur GitHub. Désactivé, seule la
+    ligne du menu vérifie, à la demande. Affiché sur macOS seulement, tant que Windows
+    ne se met pas à jour lui-même (C) ;
   - « Réinitialiser et quitter » (§8), avec une confirmation dans la ligne même ;
   - en bas : version et lien « Ouvrir le journal ».
 
@@ -1316,6 +1334,7 @@ launch_at_login = true # absent tant qu'il n'est pas décidé (première action 
 sonos_enabled = true
 sonos_hosts = []      # IP des Sonos, à saisir à la main si la découverte échoue
 media_keys = false    # touches média du clavier (G2, §7), désactivées par défaut
+update_check = true   # vérification automatique des mises à jour (G3, §8)
 
 [spotify_api]         # mode API (§3), désactivé par défaut
 enabled = false
@@ -1364,8 +1383,19 @@ repeat        = ""
 
 ### macOS
 - `.dmg` pour puce Apple seulement (`Tinydial_<version>_aarch64.dmg`, cible
-  `aarch64-apple-darwin`, A2), **signé ad-hoc** (`signingIdentity = "-"`), non notarisé.
-  `LSUIElement` (pas d'icône dans le Dock).
+  `aarch64-apple-darwin`, A2), non notarisé. `LSUIElement` (pas d'icône dans le Dock).
+- Signature : **ad hoc** jusqu'à G3 (`signingIdentity = "-"`). Depuis G3, les releases
+  sont signées avec un **certificat auto-signé stable** (choix de l'utilisateur,
+  12/12/2026), pour que macOS garde les permissions d'une version à l'autre :
+  l'exigence de la signature devient « identifiant + certificat » au lieu de
+  l'empreinte du binaire (vérifié en G2, essai 4, pour les touches média ; en G3 pour
+  Réseau local, gardé d'ad hoc au certificat et d'une version à l'autre ; Automatisation
+  non vérifiée, Spotify étant fermé pendant les essais). Le certificat est créé une fois par l'utilisateur,
+  avec une **validité longue** (le changer fait perdre les permissions), et sa clé
+  privée ne va que dans son trousseau et les secrets GitHub. Gatekeeper ne l'approuve
+  pas : le premier lancement ne change pas (« Ouvrir quand même »). Le passage d'ad hoc
+  au certificat fait perdre les permissions **une dernière fois**. Le Developer ID
+  d'Apple (99 $ par an, notarisation) réglerait aussi Gatekeeper : écarté pour l'instant.
 - Icône de l'app : la molette (Logo-2), en squircle, variantes claire et sombre
   (`design/logo/logo-2-molette-macos-light.svg`, `-macos-dark.svg`), générée par
   `tauri icon`. Sans couleur propre : macOS 26 la teinte lui-même avec l'accent.
@@ -1385,6 +1415,11 @@ repeat        = ""
   et notarisée passerait. Sur un tel Mac, compiler l'app localement (`npx tauri build`),
   car une app compilée sur place n'est pas mise en quarantaine. Retirer la quarantaine
   contournerait la politique de l'employeur : à voir avec son service informatique.
+  - Mises à jour (G3) : la version téléchargée par Tinydial n'est pas mise en
+    quarantaine, donc Gatekeeper ne la contrôle pas, Mac géré compris : une app
+    construite par la CI s'y installe. Sur le Mac géré de l'utilisateur, **mises à jour
+    actives** (choix de l'utilisateur, 12/12/2026, informé de ce point ; je
+    recommandais de les désactiver jusqu'à l'avis du service informatique).
 
 ### Windows
 - Installeur **NSIS**, **par utilisateur** (sans droits admin), non signé. Un
@@ -1403,7 +1438,35 @@ repeat        = ""
 ### Releases
 - GitHub Actions sur un tag `v*`, avec les artefacts attachés à la Release GitHub.
 - Mises à jour automatiques : **ajoutées avant la v1** (décision de l'utilisateur,
-  03/12/2026, G3). D'ici là, un item du menu mène à la page Releases.
+  03/12/2026, G3). Choix de l'utilisateur (12/12/2026) :
+  - **vérification** 1 min après le lancement, puis toutes les 24 h tant que Tinydial
+    tourne, si le réglage est activé (§7, défaut oui) ; et à la demande par la ligne
+    « Mises à jour… » du menu (§6) ;
+  - **télécharger, vérifier, puis proposer** : l'archive est téléchargée et sa
+    signature vérifiée en arrière-plan ; la ligne du menu propose alors d'installer et
+    de relancer. Rien ne s'installe sans ce clic, ni à la fermeture ;
+  - mécanisme : `tauri-plugin-updater` (§2). Tinydial lit
+    `https://github.com/pesauvage/tinydial/releases/latest/download/latest.json`
+    (version, notes, URL et signature par plateforme). Cette adresse ne voit que les
+    releases **publiées** : la CI crée des brouillons, rien n'arrive aux utilisateurs
+    avant « Publish » ;
+  - **signature des mises à jour** : paire de clés Tauri (minisign), générée par
+    l'utilisateur ; clé publique dans `tauri.conf.json`, clé privée chez lui et dans
+    les secrets GitHub (`TAURI_SIGNING_PRIVATE_KEY`, `…_PASSWORD`). Une archive mal
+    signée est refusée, comme une archive signée pour une autre version que celle
+    annoncée (`requireSignedVersion`). CI : `createUpdaterArtifacts` (dans
+    `tauri.release.conf.json`, pour que les builds locaux n'exigent pas la clé), puis
+    un job qui écrit `latest.json` et s'arrête si le tag ne correspond pas à la version
+    signée. La version est à monter dans `Cargo.toml`, `tauri.conf.json` et
+    `package.json` avant le tag ;
+  - macOS : archive `Tinydial.app.tar.gz`, échange atomique des deux bundles
+    (`renamex_np`), relance ; mot de passe administrateur seulement si Tinydial ne peut
+    pas écrire dans le dossier de l'app. L'archive téléchargée par Tinydial n'est **pas
+    mise en quarantaine** : Gatekeeper ne contrôle pas la nouvelle version ;
+  - Windows (C) : installeur NSIS signé de la même clé, lancé en mode *passive*, par
+    utilisateur (sans UAC) ; décrit dans `G3-REPORT.md` ;
+  - ce que GitHub voit : l'adresse IP et la version de Tinydial (*User-Agent*), rien
+    d'autre (README, *Free and private*).
 
 ### Désinstallation
 - Item « Réinitialiser et quitter » dans les Réglages : il supprime le lancement au
@@ -2298,11 +2361,54 @@ les choix de l'utilisateur, notés ici avant le code.
   - Bug corrigé pendant les essais : sans tap (permission manquante), le fil tournait à
     99 % d'un cœur (une run loop sans source rend la main tout de suite) ; il attend
     maintenant sur une variable de condition. 372 tests.
-- ⏳ **G3. Mises à jour automatiques** : vérification des versions publiées,
+- ✅ **G3. Mises à jour automatiques** : vérification des versions publiées,
   téléchargement et installation (`tauri-plugin-updater` ou autre), signature des mises
   à jour, permissions macOS gardées ou non d'une version à l'autre (app signée ad hoc),
   réglage pour la désactiver, README (« nothing sent over the Internet »). *Terminé
   quand* une mise à jour d'une version à la suivante marche de bout en bout sur le Mac.
+  - Faisabilité (12/12/2026, rapport `G3-REPORT.md`, page
+    `design/review/out/g3-faisabilite.html`) : `tauri-plugin-updater` 2.14.1, TLS
+    aws-lc-rs (§2), poids +1,5 Mo.
+  - Choix de l'utilisateur (12/12/2026) : signature de l'app **auto-signée stable**
+    (§8 *macOS*) ; vérification au lancement + 1 min puis toutes les 24 h, et par le
+    menu ; télécharger puis proposer dans le menu ; réglage activé par défaut (§7) ;
+    README : la vérification quotidienne remplace « nothing sent over the Internet » ;
+    sur le Mac géré de l'utilisateur, **mises à jour actives** aussi (§8).
+  - Clés (12/12/2026) : clé des mises à jour (minisign `9C0E07D063267D29`, sans mot de
+    passe) et certificat « Tinydial Code Signing » (valable jusqu'au 07/12/2046) créés
+    dans `~/.tauri/` sur le Mac de l'utilisateur, à sa demande, par Claude dans un
+    panneau Rex, sans afficher les clés privées. Certificat dans le trousseau de session.
+    À faire avant la première release : les quatre secrets GitHub et une copie des clés
+    hors du Mac (`G3-REPORT.md`).
+  - Code : `updates.rs` (fil « updates » : planning en heure murale, relu toutes les
+    10 min pour la veille ; vérification, téléchargement, installation, relance par
+    `open` une fois le processus fini, pour l'instance unique), ligne du menu
+    (`UpdatesLine`), bulle `OsdIcon::Update`, réglage `update_check`, CI. macOS
+    seulement : depuis le Mac, le `cargo check` Windows ne compile pas aws-lc-sys
+    (§2) ; sous Windows, la ligne ouvre toujours la page Releases. 424 tests après la
+    fusion de `dev` (D6 et C) ; `cargo check` Windows sans avertissement.
+  - Essai de bout en bout (12/12/2026, Mac de l'utilisateur, macOS 27.2, géré par MDM) :
+    builds 0.1.1 et 0.1.2 signés avec le certificat, `latest.json` servi en local
+    (HTTP sur `127.0.0.1`) :
+    - 0.1.1 installée par-dessus l'ancienne app ad hoc : Réseau local gardé (Sonos
+      trouvés, aucune demande) ;
+    - archive signée par une autre clé : **refusée**, à la vérification automatique
+      (1 min après le lancement) comme depuis le menu (bulle « Mise à jour refusée :
+      signature non valide », vue par l'utilisateur) ; rien d'installé ;
+    - archive de la 0.1.2 annoncée comme 0.1.3 : **refusée** (`SignedVersionMismatch`),
+      même bulle ;
+    - bonne 0.1.2 : téléchargée et vérifiée (3,2 Mo, 14 ms en local), puis
+      « Installer la version 0.1.2 et relancer » : installée en 56 ms, relancée en
+      moins d'1 s, **une seule instance**, sans mot de passe ni demande du système ;
+      même exigence de signature (certificat), Réseau local gardé, pas de quarantaine ;
+      17 Mo de mémoire ;
+    - poids : app 6,1 Mo, archive 3,1 Mo.
+  - Pendant l'essai, la session D6 a relancé Tinydial sur le même Mac (l'utilisateur a
+    cliqué dans le menu de D6, qui ouvrait GitHub) : l'essai a repris après D6.
+  - Non vérifié : la signature par la CI (certificat non approuvé, importé dans un
+    trousseau temporaire), au premier run ; un proxy système (non géré par le plugin).
+  - Terminé le 12/12/2026 : build final de la branche (0.1.0, signé, endpoint GitHub)
+    installé dans `/Applications` ; textes et README validés par l'utilisateur.
 
 ### Jalon F — Release
 - ✅ **F0. Nom** (décision de l'utilisateur, 02/12/2026), avant F1 : choisir avec
@@ -2430,6 +2536,11 @@ Sur la logique pure :
   permission Réseau local bloque tout pilotage Sonos ; les Réglages doivent le signaler.
 - **Conflits de raccourcis** avec l'OS ou d'autres apps : l'échec d'enregistrement est
   détecté et signalé.
+- **Clés de signature** (G3) : perdre la clé privée des mises à jour empêche d'en
+  publier d'autres (il faudrait faire réinstaller l'app à la main) ; perdre ou changer
+  le certificat auto-signé fait perdre les permissions macOS à tous. Les deux sont à
+  sauvegarder hors du Mac. Une fuite de la clé des mises à jour permettrait de pousser
+  une app piégée : elle ne vit que chez l'utilisateur et dans les secrets GitHub.
 - **Build non signé** : les étapes Gatekeeper changent selon les versions de macOS. À
   revalider à chaque version majeure.
 
