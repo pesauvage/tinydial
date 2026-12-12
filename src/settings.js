@@ -224,14 +224,17 @@ function generalTab() {
   // Unavailable on Windows only for a dev build: no hint to give users.
   else if (!l.available) launchHint = S.platform === "macos" ? esc(t("SettingsLaunchMove")) : "";
   else if (l.undecided) launchHint = esc(t("SettingsLaunchUndecided"));
-  const launch = group("", [row(
+  const launchRows = [row(
     label(t("SettingsLaunchAtLogin"), launchHint, { hintClass })
       + switchButton("launchAtLogin", l.enabled && l.available, t("SettingsLaunchAtLogin"), { disabled: !l.available }),
     l.available ? "" : "off",
-  ), row(
+  )];
+  // Tinydial updates itself on macOS only until milestone C (G3).
+  if (S.platform === "macos") launchRows.push(row(
     label(t("SettingsUpdateCheck"), esc(t("SettingsUpdateCheckHint")))
       + switchButton("updateCheck", S.updateCheck, t("SettingsUpdateCheck")),
-  )]);
+  ));
+  const launch = group("", launchRows);
 
   const reset = group("", [confirmReset
     ? row(label(t("SettingsResetConfirm"), esc(t("SettingsResetHint")))
