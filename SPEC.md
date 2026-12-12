@@ -102,6 +102,9 @@ Le mode API s'active dans les Réglages (§7), qui affichent cet avertissement :
   - Une action impossible sur le lecteur visé affiche une bulle d'erreur, et sa ligne du
     menu est grisée (choix de l'utilisateur) : §4 *Couper le son, lecture aléatoire et
     répétition*.
+  - Touches média du clavier (G2) : les six, ⏯, ⏭, ⏮, Couper le son, Volume − et
+    Volume + (choix de l'utilisateur, 05/12/2026). Quand Tinydial les prend et quand il
+    les laisse au système : §4 *Touches média du clavier*.
 
 ### Cible des commandes
 Les raccourcis pilotent **une seule cible** à la fois. Elle est choisie à chaque action,
@@ -160,9 +163,18 @@ Côté API Spotify :
   compilation (le binaire porte `minos 26.0`) : un macOS plus ancien refuse de lancer
   l'app. Une seule cible, `aarch64-apple-darwin` (A2).
 - Les raccourcis sont **enregistrés auprès de l'OS** (`RegisterEventHotKey` sur macOS,
-  `RegisterHotKey` sur Windows). Il n'y a **aucun hook clavier**, donc aucune permission
-  Accessibilité ou Surveillance des saisies. Les touches média (G2) demanderaient sans
-  doute un event tap sur macOS, donc cette permission : à décider en G2.
+  `RegisterHotKey` sur Windows). Ils ne demandent **aucun hook clavier**, donc aucune
+  permission Accessibilité ou Surveillance des saisies.
+- **Touches média du clavier** (G2, §4) : sur macOS, un event tap actif au niveau de la
+  session (`CGEventTapCreate`, `kCGSessionEventTap`, `NX_SYSDEFINED` seulement), qui
+  demande la permission **Accessibilité** (liste renommée « Contrôle de l'appareil et
+  accès aux données » dans macOS 27, *Device Control and Data Access*). Il n'existe que
+  si le réglage est activé
+  (désactivé par défaut, §7) et la permission accordée : sans réglage activé, Tinydial
+  ne demande toujours aucune permission de ce type. La permission est lue auprès de
+  WindowServer (un tap qui ne reçoit rien, créé puis détruit), pas par
+  `AXIsProcessTrusted`, qui garde sa réponse (§9 G2). Windows (C) : `WH_KEYBOARD_LL`, sans
+  permission.
 - `reqwest` (rustls, **timeout de 5 s** par requête), `serde` + `toml`, `tracing` pour les
   logs.
 - **App Spotify locale** :
@@ -482,6 +494,41 @@ grisées (le reste du menu reste actif).
 **État** : le rafraîchissement du §6 lit aussi la sourdine, la lecture aléatoire et la
 répétition de la cible (Sonos : `GetGroupMute`, `GetTransportSettings`, ou l'app en
 Spotify Connect ; app : volume, `shuffling`, `repeating`), pour les coches du menu.
+
+### Touches média du clavier (G2)
+Les six touches (§1) : ⏯, ⏭, ⏮, Couper le son, Volume −, Volume +. Faisabilité et
+essais : §9 G2.
+
+**Quand Tinydial les prend** (choix de l'utilisateur, 05/12/2026) : les touches pilotent
+ce qui joue. Tinydial ne prend une touche que si la musique sort d'ailleurs que du Mac ;
+sinon la touche va au système, qui fait comme d'habitude.
+
+| Situation | ⏯ ⏭ ⏮ | Volume ±, Couper le son |
+|---|---|---|
+| La cible (§1) est en lecture hors du Mac : un groupe Sonos, l'app Spotify en Spotify Connect, un appareil du mode API | Tinydial | Tinydial |
+| L'app Spotify joue sur le Mac | système (il les envoie à Spotify) | système (volume du Mac) |
+| Rien ne joue | système, sauf ⏯ juste après une pause faite par Tinydial (ci-dessous) | système |
+| Aucun lecteur (règle 8) | système | système |
+
+- **Exception de ⏯** : après une pause faite par Tinydial (touche média, raccourci ou
+  menu) sur un groupe Sonos ou un appareil du mode API, le ⏯ suivant relance ce
+  lecteur, tant que rien d'autre ne s'est mis à jouer : ni un lecteur de Tinydial, ni
+  une autre app sur le Mac au moment de l'appui (Core Audio ; dans ce cas ⏯ va au
+  système, et l'exception prend fin). Une pause de l'app Spotify ne compte pas : elle
+  joue peut-être sur le Mac, et macOS lui envoie déjà ⏯.
+- **Aucun lecteur** : la touche va au système, **sans bulle** de Tinydial (choix de
+  l'utilisateur, 05/12/2026). Hors de chez soi, Spotify fermé, Volume + règle le Mac.
+- **État frais** : la décision se prend à l'appui, avec l'état des lecteurs. S'il date de
+  plus de 2 s, Tinydial le relit avant de décider (la touche attend au plus ~150 ms ;
+  au-delà, l'état connu décide). Sans cela, une Sonos lancée depuis le téléphone ne
+  serait vue qu'au poll suivant (§6, 15 à 60 s). L'action part ensuite vers la cible de
+  cette lecture, sans relire les lecteurs une seconde fois (essai du 05/12/2026 : la
+  double lecture, plus la lecture du titre placée devant la commande, retardait ⏯ de
+  plus d'une seconde avec une Sonos lente).
+- **Spotify en Connect** : l'app Spotify est en lecture, mais ne sort pas de son sur le
+  Mac (Core Audio, `kAudioProcessPropertyIsRunningOutput`, sans permission). Vérifié
+  pour la lecture sur le Mac, pas encore en Connect. Si la détection échoue, ce cas se
+  comporte comme « l'app Spotify joue sur le Mac ».
 
 ### API Spotify : Play / Pause
 1. **`GET /me/player` frais** avant chaque bascule. On accepte la latence pour ne pas
@@ -872,7 +919,10 @@ que l'OSD soit activé ou non.
     jusqu'à la prochaine lecture réussie de Spotify ;
   - Réseau local : « Autoriser l'accès au réseau local… », jusqu'à la prochaine
     découverte réussie. Elle repose sur un indice (échec de la découverte avec
-    `EHOSTUNREACH`, §9 B3) : aucune API ne dit si la permission est accordée.
+    `EHOSTUNREACH`, §9 B3) : aucune API ne dit si la permission est accordée ;
+  - Accessibilité (G2) : « Autoriser Tinydial à utiliser les touches média… », quand
+    les touches média sont activées (§7) et que la permission manque
+    (lue auprès de WindowServer, §2), jusqu'à ce qu'elle soit accordée.
 - Erreur d'une action (raccourci, clic du menu) : « Erreur : <message> » au-dessus de
   l'en-tête, avec l'icône d'alerte orange, jusqu'au prochain succès (§5). Pas pour un
   échec en fond (découverte, rafraîchissement) : l'en-tête le dit déjà (choix de
@@ -970,9 +1020,19 @@ par Rust.
     réenregistrés après.
   - La touche est enregistrée par **code physique** (`KeyboardEvent.code`), ce qui
     fonctionne aussi en AZERTY.
-  - macOS : la combinaison doit contenir **Cmd ou Ctrl**. macOS 15+ refuse les
-    raccourcis avec seulement Option comme modificateur, et l'interface le dit clairement.
-    Windows : elle doit contenir **Ctrl, Alt ou Win**.
+  - **Modificateurs** : jusqu'en G2, la combinaison devait contenir **Cmd ou Ctrl** sur
+    macOS, **Ctrl, Alt ou Win** sous Windows. **Règle levée** sur les deux (choix de
+    l'utilisateur, 05/12/2026 : « c'est au user de faire un bon shortcut », par exemple
+    F23 ou F24 seules, réservées à cet usage sur un clavier programmable) :
+    - macOS (G2) : toute combinaison, même sans modificateur (F13 seule), sauf ce que
+      macOS 15+ refuse lui-même : **Option ou Option + Maj comme seuls modificateurs**,
+      et l'interface le dit clairement. macOS ne connaît pas F21 à F24 (codes de touche
+      jusqu'à F20). Touche sans modificateur acceptée par `RegisterEventHotKey` :
+      **vérifié** (05/12/2026, F6 seule enregistrée et déclenchée, 50 à 70 ms) ;
+    - Windows : à écrire en C.
+  - **Touches média** : elles ne passent pas par ces champs, elles ont leur interrupteur
+    (ci-dessous). Un champ les refuse, avec un message qui renvoie à l'interrupteur
+    (choix de l'utilisateur, 05/12/2026).
   - Détection des conflits entre actions ; erreur affichée si l'OS refuse
     l'enregistrement (raccourci déjà pris), et l'ancien raccourci revient.
   - Les noms des touches suivent la disposition du clavier (AZERTY : la touche
@@ -987,6 +1047,33 @@ par Rust.
     03/12/2026 : pas de conflit avec d'autres apps ; une lettre suivrait la touche
     physique, ⌃⌥⌘M s'afficherait « ⌃⌥⌘, » en AZERTY ; G2 traitera peut-être la touche
     mute du clavier). Le changement d'appareil n'a pas de raccourci.
+  - **Touches média du clavier** (G2, choix de l'utilisateur, 05/12/2026), sous la
+    liste : un interrupteur, **désactivé par défaut**, une phrase qui explique ce
+    qu'il fait (§4 *Touches média du clavier*) et pourquoi macOS demande la permission
+    Accessibilité (Tinydial ne lit que ces six touches), et l'état de la permission
+    (« Accordée » ou « Manquante », avec un bouton « Autoriser… »), comme
+    l'Automatisation de l'onglet Lecteurs.
+    - À l'activation : Tinydial demande la permission à macOS
+      (`AXIsProcessTrustedWithOptions`) et ouvre la page Accessibilité des Réglages
+      Système. Si macOS n'y ajoute pas Tinydial (vu avec l'app d'essai, §9 G2),
+      l'explication dit de l'ajouter avec **+**.
+    - Permission refusée ou retirée : l'interrupteur reste activé, les touches vont au
+      système, et le menu affiche la ligne de permission (§6). Retirée pendant
+      l'interception : Tinydial l'arrête aussitôt (bug de macOS, §9 G2 ; en 0,5 s, vérifié
+      le 12/12/2026).
+    - Permission accordée plus tard : Tinydial le voit seul, sans redémarrage.
+    - Nom de la liste (choix de l'utilisateur, 07/12/2026) : macOS 27 a renommé
+      « Accessibilité » en « Contrôle de l'appareil et accès aux données » (*Device
+      Control and Data Access* ; même clé `ACCESSIBILITY` dans les textes des Réglages
+      Système, constaté en 27.2). Les Réglages de Tinydial donnent **le chemin du macOS
+      en cours** (27 et suivants : le nouveau nom ; 26 : « Accessibilité »). Le libellé
+      de la ligne et le pied du groupe ne nomment plus la liste : « Autorisation de
+      lire les touches média », « macOS demande pour cela une autorisation… ».
+    - Windows (C) : même interrupteur, **désactivé par défaut aussi** (choix de
+      l'utilisateur, 05/12/2026 : même produit sur les deux systèmes ; le hook voit
+      passer toutes les touches, ce qui doit rester un choix ; certains antivirus se
+      méfient d'une app non signée qui le fait). Pas de permission, donc pas d'état de
+      permission.
 - **Général** :
   - incrément de volume (2–50, défaut 5) ;
   - groupe **Bulle** :
@@ -1058,6 +1145,7 @@ osd_scroll_speed = 35 # vitesse de défilement, pt/s (20–60)
 launch_at_login = true # absent tant qu'il n'est pas décidé (première action réussie)
 sonos_enabled = true
 sonos_hosts = []      # IP des Sonos, à saisir à la main si la découverte échoue
+media_keys = false    # touches média du clavier (G2, §7), désactivées par défaut
 
 [spotify_api]         # mode API (§3), désactivé par défaut
 enabled = false
@@ -1918,11 +2006,31 @@ les choix de l'utilisateur, notés ici avant le code.
       Stream source ». Le cas `Previous`, sous 3 s, n'est couvert que par le test ;
     - Sonos remises en état le 08/12, au choix de l'utilisateur : deux groupes séparés
       (leur état normal), Arc Ultra à 32 % et One à 12 %, mode `NORMAL`, sans sourdine.
-- ⏳ **G2. Touches média du clavier** (⏯, ⏭, ⏮, et peut-être les touches de volume) :
+- ✅ **G2. Touches média du clavier** (⏯, ⏭, ⏮, et peut-être les touches de volume) :
   faisabilité sur macOS (event tap et permission Accessibilité, ou autre voie) et
   Windows, choix de l'utilisateur (quelles touches, réglage activé ou non par défaut,
   ce que deviennent les touches de volume du Mac). *Terminé quand* les touches retenues
   pilotent le lecteur sur le Mac, avec la permission expliquée dans l'app et le README.
+  - Fait (04-12/12/2026, rapport `G2-REPORT.md`) : les six touches (§4), tap de session
+    actif sur `NX_SYSDEFINED` dans son propre fil, réglage désactivé par défaut (§7),
+    ligne du menu (§6), README (*Features*, *Permissions*, *Uninstall*). Raccourcis
+    macOS sans la règle Cmd ou Ctrl (§7). Windows : rien d'écrit, le travail pour C est
+    décrit dans le rapport (§6 du rapport : `WH_KEYBOARD_LL`, sans permission).
+  - Essais avec l'utilisateur (12/12/2026, Arc Ultra en lecture) : Volume ± pilotent
+    l'Arc, bulle 0 à 40 ms après la touche (une relecture des lecteurs au plus, ~40 ms),
+    volume écrit en 170 à 240 ms (dont ~150 ms de regroupement voulu des appuis) ; ⏯ sur
+    la source télé : « Action non disponible sur cette source ». Permission donnée,
+    retirée pendant l'interception puis réactivée : Tinydial suit en 0,52 à 0,54 s, sans
+    redémarrage, **sans gel** (l'utilisateur tapait pendant le retrait).
+  - Lecture de la permission : `AXIsProcessTrusted` garde sa réponse et ne redemande
+    qu'à la notification de la liste, parfois avant que TCC ait le changement (il a
+    gardé « accordée » après un retrait) ; `CGPreflightPostEventAccess` garde le refus du
+    lancement. Tinydial demande donc à **WindowServer** : il crée un tap actif qui ne
+    reçoit rien (masque 0) et le détruit aussitôt (0,05 ms), chaque seconde avec le tap,
+    toutes les 5 s sans, et 0,5 s après chaque changement de la liste.
+  - Bug corrigé pendant les essais : sans tap (permission manquante), le fil tournait à
+    99 % d'un cœur (une run loop sans source rend la main tout de suite) ; il attend
+    maintenant sur une variable de condition. 372 tests.
 - ⏳ **G3. Mises à jour automatiques** : vérification des versions publiées,
   téléchargement et installation (`tauri-plugin-updater` ou autre), signature des mises
   à jour, permissions macOS gardées ou non d'une version à l'autre (app signée ad hoc),

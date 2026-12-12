@@ -34,8 +34,15 @@ So I built Tinydial.
 
 - **Your shortcuts**: volume up and down, play/pause, next and previous. By default
   <kbd>⌃</kbd><kbd>⌥</kbd><kbd>⌘</kbd> with the arrows and <kbd>Space</kbd>; change
-  them in Settings. Hold a volume key to keep going. Mute, shuffle and repeat have no
-  shortcut by default: add yours in Settings.
+  them in Settings: any combination, even a single key such as F13 (macOS refuses
+  <kbd>⌥</kbd> or <kbd>⌥</kbd><kbd>⇧</kbd> as the only modifiers). Hold a volume key to
+  keep going. Mute, shuffle and repeat have no shortcut by default: add yours in
+  Settings.
+- **Keyboard media keys** (optional, off by default): ⏯, ⏭, ⏮, Mute and Volume ±
+  control the music when it plays away from your Mac, on a Sonos speaker or through
+  Spotify Connect. When it plays on your Mac, or nothing plays, they work as usual. ⏯
+  also resumes a speaker that Tinydial paused. Needs a permission: see
+  [Permissions](#permissions).
 - **The device that is playing**: the Spotify app, even when it plays on a speaker or a
   TV through Spotify Connect, and your Sonos speakers, with their group volume. Tinydial
   changes the player's own volume, never your Mac's.
@@ -47,7 +54,7 @@ So I built Tinydial.
   state, next to previous, play/pause and next.
 - **Light**: about 20 MB of memory and no CPU when idle.
 - **Free and private**: open source, no account, no tracking, nothing sent over the
-  Internet, and no Accessibility permission.
+  Internet, and no permission over your keyboard unless you turn on the media keys.
 
 **Requirements**: a Mac with Apple silicon and macOS 26 or later, the Spotify desktop
 app, and for Sonos, a Mac on the same network as the speakers.
@@ -98,11 +105,24 @@ explanation appears in each request.
   search from their own address, and the firewall takes these answers for incoming
   connections. While the request is open, Tinydial finds no speaker; it searches again
   after 5, 15 and 60 seconds.
+- **Device Control and Data Access** (called **Accessibility** before macOS 27), only
+  if you turn on *Keyboard media keys* in Settings → Shortcuts. It lets Tinydial take
+  the media keys before macOS does. Tinydial reads only these six keys, never anything
+  else you type. Turning on the switch shows macOS's request and opens
+  **Privacy & Security → Device Control and Data Access**: turn on Tinydial there, or
+  add it with **+** if it isn't listed.
+
+  **After each update**, macOS sees a new app (Tinydial is signed ad hoc) and the
+  permission stops working, even though Tinydial still shows as turned on in the list.
+  Settings and the menu say so. In the list, remove Tinydial with **−**, then add it
+  again with **+**.
 
 If you denied a permission, the menu says so with an orange warning line,
-**Allow Tinydial to Control Spotify…** or **Allow Local Network Access…**, which opens
-the right page of System Settings: **Privacy & Security → Automation** (turn on Spotify
-under Tinydial) or **Privacy & Security → Local Network** (turn on Tinydial).
+**Allow Tinydial to Control Spotify…**, **Allow Local Network Access…** or
+**Allow Tinydial to Use the Media Keys…**, which opens the right page of System
+Settings: **Privacy & Security → Automation** (turn on Spotify under Tinydial),
+**Privacy & Security → Local Network** (turn on Tinydial) or
+**Privacy & Security → Device Control and Data Access** (turn on Tinydial).
 
 ## Sonos
 
@@ -135,6 +155,8 @@ under Tinydial) or **Privacy & Security → Local Network** (turn on Tinydial).
    ```
 
 4. If Tinydial is still in System Settings → General → Login Items, remove it.
+5. If you turned on the media keys, remove Tinydial with **−** from System Settings →
+   Privacy & Security → Device Control and Data Access (Accessibility before macOS 27).
 
 ## Known limitations
 
@@ -146,9 +168,8 @@ under Tinydial) or **Privacy & Security → Local Network** (turn on Tinydial).
 - When Spotify plays its own suggestions after the end of an album or a playlist
   (autoplay), it ignores shuffle and repeat: Tinydial still shows “Shuffle: on”, but
   nothing changes.
-- The media keys of the keyboard (⏯, ⏭…) can't be used as shortcuts: they would need
-  the Accessibility permission. Neither can a shortcut that another app or macOS already
-  uses (such as <kbd>⌘</kbd><kbd>Space</kbd>).
+- A shortcut that another app or macOS already uses (such as <kbd>⌘</kbd><kbd>Space</kbd>)
+  can't be recorded.
 - Tinydial relies on the Spotify app's scripting interface and on the Sonos speakers'
   local interface (UPnP). Neither is guaranteed by its maker: an update of the Spotify
   app or of the Sonos firmware could break them.

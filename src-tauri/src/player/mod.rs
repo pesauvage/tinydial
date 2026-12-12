@@ -55,6 +55,7 @@ use tracing::error;
 
 use crate::config::{Config, ConfigStore};
 use crate::control::queue::CommandQueue;
+use crate::media_keys::{Route, RouteCell};
 use crate::osd::{self, OsdContent, Shown};
 use crate::shortcuts::Action;
 use crate::system::SystemEvent;
@@ -69,12 +70,20 @@ use executor::{Command, Done, PlayerExecutor};
 /// What the controller's channel carries.
 enum Msg {
     Action(Action),
+    /// An action of a media key given to Tinydial.
+    KeyAction(Action),
     /// The menu's volume slider.
     SetVolume(u8),
     Done(Done),
     MenuOpened,
     System(SystemEvent),
     Settings(SettingsChange),
+    /// A media key needs a newer state of the players.
+    RouteWanted,
+    /// The media keys are on and the Accessibility permission is missing
+    /// (macOS: Windows asks for no permission).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    AccessibilityMissing(bool),
 }
 
 /// Sends actions to the controller. Cheap to clone.
@@ -82,6 +91,7 @@ enum Msg {
 pub struct Player {
     tx: Sender<Msg>,
     ready: Arc<Ready>,
+    route: Arc<RouteCell>,
 }
 
 impl Player {
@@ -110,6 +120,32 @@ impl Player {
     /// A change made in Settings (SPEC §7).
     pub fn settings(&self, change: SettingsChange) {
         let _ = self.tx.send(Msg::Settings(change));
+    }
+
+    /// What the media keys need to know of the target, as the controller
+    /// publishes it.
+    pub fn route(&self) -> Arc<RouteCell> {
+        Arc::clone(&self.route)
+    }
+
+    /// A media key given to Tinydial: its action goes to the target the
+    /// key was given for, without a second read when that one is fresh.
+    pub fn send_key(&self, action: Action) {
+        if self.tx.send(Msg::KeyAction(action)).is_err() {
+            error!("the player controller is gone, {action} dropped");
+        }
+    }
+
+    /// A media key found the route old: read the players again.
+    pub fn refresh_route(&self) {
+        let _ = self.tx.send(Msg::RouteWanted);
+    }
+
+    /// The media keys are on, but the permission is missing (the menu's
+    /// line), or not anymore. macOS only.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn media_keys_blocked(&self, missing: bool) {
+        let _ = self.tx.send(Msg::AccessibilityMissing(missing));
     }
 
     /// Waits until the first players are known (startup discovery done), at
@@ -144,12 +180,13 @@ pub fn start(app: &AppHandle, config: &Config) -> io::Result<Player> {
     executor.set_sonos(config.sonos_enabled);
     let (queue, _worker) = CommandQueue::spawn(executor)?;
     let ready = Arc::new(Ready::default());
-    let port = AppPort { app: app.clone(), queue, ready: Arc::clone(&ready) };
+    let route = Arc::new(RouteCell::default());
+    let port = AppPort { app: app.clone(), queue, ready: Arc::clone(&ready), route: Arc::clone(&route) };
     let controller = Controller::new(port, config.volume_step, config.sonos_enabled, Instant::now());
     thread::Builder::new()
         .name("tinydial-controller".into())
         .spawn(move || run(controller, rx))?;
-    Ok(Player { tx, ready })
+    Ok(Player { tx, ready, route })
 }
 
 /// The controller's loop (`control/mod.rs`): messages, and ticks at the
@@ -163,11 +200,14 @@ fn run<P: Port>(mut controller: Controller<P>, inbox: Receiver<Msg>) {
         };
         match msg {
             Ok(Msg::Action(action)) => controller.on_action(action, Instant::now()),
+            Ok(Msg::KeyAction(action)) => controller.on_key_action(action, Instant::now()),
             Ok(Msg::SetVolume(value)) => controller.on_set_volume(value, Instant::now()),
             Ok(Msg::Done(done)) => controller.on_done(done, Instant::now()),
             Ok(Msg::MenuOpened) => controller.on_menu_opened(Instant::now()),
             Ok(Msg::System(event)) => controller.on_system(event, Instant::now()),
             Ok(Msg::Settings(change)) => controller.on_settings(change, Instant::now()),
+            Ok(Msg::RouteWanted) => controller.on_route_wanted(Instant::now()),
+            Ok(Msg::AccessibilityMissing(missing)) => controller.on_accessibility_missing(missing, Instant::now()),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -184,6 +224,7 @@ struct AppPort {
     app: AppHandle,
     queue: CommandQueue<Command>,
     ready: Arc<Ready>,
+    route: Arc<RouteCell>,
 }
 
 impl Port for AppPort {
@@ -218,5 +259,9 @@ impl Port for AppPort {
 
     fn set_sonos(&mut self, view: SonosView) {
         crate::settings::sonos_changed(&self.app, view);
+    }
+
+    fn set_route(&mut self, route: Route) {
+        self.route.set(route);
     }
 }

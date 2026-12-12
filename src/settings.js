@@ -152,7 +152,26 @@ function shortcutsTab() {
     return row(label(t(name)) + `<div class="shortcut"><div class="shortcut-line">${field}${clear}</div>${problem ? `<div class="problem">${esc(problem)}</div>` : ""}</div>`);
   });
   return group("", rows, esc(t(win() ? "SettingsShortcutsHelpWindows" : "SettingsShortcutsHelpMac")))
-    + `<div class="actions">${button("defaultShortcuts", t("SettingsDefaults"), "", S.shortcutsAreDefault)}</div>`;
+    + `<div class="actions">${button("defaultShortcuts", t("SettingsDefaults"), "", S.shortcutsAreDefault)}</div>`
+    + mediaKeysGroup();
+}
+
+// The keyboard's media keys (G2): a switch, and while it is on, the
+// Accessibility permission (« Device Control and Data Access » since macOS
+// 27), like the Automation row of the Players tab.
+function mediaKeysGroup() {
+  const m = S.mediaKeys;
+  if (!m) return "";
+  const rows = [row(label(t("SettingsMediaKeys"), esc(t("SettingsMediaKeysHint"))) + switchButton("mediaKeys", m.enabled, t("SettingsMediaKeys")))];
+  if (m.enabled && m.permission !== "none") {
+    const granted = m.permission === "granted";
+    const hint = esc(t(m.deviceControl ? "SettingsMediaKeysPathDeviceControl" : "SettingsMediaKeysPath")) + (granted ? "" : `<br>${esc(t("SettingsMediaKeysAdd"))}`);
+    const value = granted
+      ? `<span class="value ok">${icon("i-check")}${esc(t("SettingsAutomationGranted"))}</span>`
+      : `<span class="value bad">${icon("i-warn")}${esc(t("SettingsMediaKeysMissing"))}</span>${button("allowMediaKeys", t("SettingsAllow"))}`;
+    rows.push(row(label(t("SettingsMediaKeysPermission"), hint) + value, "child"));
+  }
+  return group("", rows, esc(t("SettingsMediaKeysFoot")));
 }
 
 function slider(id, value, [min, max, step], valueText, lo, hi, name, disabled) {
@@ -379,6 +398,7 @@ async function onSwitch(id, element) {
       refreshPlayers();
       break;
     case "osdEnabled": return set("osdEnabled", on);
+    case "mediaKeys": return set("mediaKeys", on);
     case "osdShowPlayer": return set("osdShowPlayer", on);
     case "launchAtLogin":
       try {
@@ -396,6 +416,7 @@ async function onButton(id) {
   switch (id) {
     case "allowAutomation": return invoke("settings_open", { what: "automation" });
     case "allowLocalNetwork": return invoke("settings_open", { what: "localNetwork" });
+    case "allowMediaKeys": return invoke("settings_open", { what: "accessibility" });
     case "openLog": return invoke("settings_open", { what: "log" });
     case "rescan":
       if (P) P.sonos = { ...P.sonos, searching: true };

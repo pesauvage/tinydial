@@ -321,6 +321,12 @@ texts! {
         fr: "Autoriser l'accès au réseau local…",
         en: "Allow Local Network Access…",
     }
+    /// The media keys are on, the Accessibility permission is missing (G2):
+    /// opens System Settings → Privacy & Security → Accessibility.
+    AllowMediaKeys {
+        fr: "Autoriser Tinydial à utiliser les touches média…",
+        en: "Allow Tinydial to Use the Media Keys…",
+    }
     /// Also the bubble after Previous.
     Previous {
         fr: "Précédent",
@@ -557,8 +563,8 @@ texts! {
         en: "Clear the {action} shortcut",
     }
     SettingsShortcutsHelpMac {
-        fr: "Cliquez sur un champ puis appuyez sur la combinaison. Pendant la saisie, les raccourcis de Tinydial sont suspendus. La combinaison doit contenir ⌘ ou ⌃.",
-        en: "Click a field, then press the key combination. Tinydial's shortcuts are paused while you type. The combination must include ⌘ or ⌃.",
+        fr: "Cliquez sur un champ puis appuyez sur la combinaison, ou sur une touche seule comme F13. Pendant la saisie, les raccourcis de Tinydial sont suspendus. macOS refuse ⌥ et ⌥⇧ sans ⌘ ni ⌃.",
+        en: "Click a field, then press the key combination, or a single key such as F13. Tinydial's shortcuts are paused while you type. macOS refuses ⌥ and ⌥⇧ without ⌘ or ⌃.",
     }
     SettingsShortcutsHelpWindows {
         fr: "Cliquez sur un champ puis appuyez sur la combinaison. Pendant la saisie, les raccourcis de Tinydial sont suspendus. La combinaison doit contenir Ctrl, Alt ou Win.",
@@ -569,15 +575,13 @@ texts! {
         fr: "Valeurs par défaut",
         en: "Restore Defaults",
     }
-    SettingsShortcutNeedsCmdCtrl {
-        fr: "Ajoutez ⌘ ou ⌃.",
-        en: "Add ⌘ or ⌃.",
+    /// macOS 15+ refuses Option, or Option and Shift, as the only modifiers
+    /// (SPEC §7).
+    SettingsShortcutOptionOnly {
+        fr: "macOS refuse ⌥ ou ⌥⇧ seuls : ajoutez ⌘ ou ⌃.",
+        en: "macOS refuses ⌥ or ⌥⇧ alone. Add ⌘ or ⌃.",
     }
-    /// macOS 15+ refuses Option alone (SPEC §7).
-    SettingsShortcutNeedsCmdCtrlNotOption {
-        fr: "Ajoutez ⌘ ou ⌃ : macOS refuse ⌥ seul.",
-        en: "Add ⌘ or ⌃. macOS refuses ⌥ alone.",
-    }
+    /// Windows, until milestone C lifts the rule (SPEC §7).
     SettingsShortcutNeedsModifier {
         fr: "Ajoutez Ctrl, Alt ou Win.",
         en: "Add Ctrl, Alt or Win.",
@@ -595,9 +599,53 @@ texts! {
         fr: "Cette touche ne peut pas servir de raccourci.",
         en: "This key can't be used in a shortcut.",
     }
+    /// A media key typed in a field: they have their own switch (G2).
     SettingsShortcutMediaKey {
+        fr: "Les touches média ne sont pas des raccourcis : activez « Touches média du clavier » sous la liste.",
+        en: "Media keys aren't shortcuts: turn on “Keyboard media keys” below the list.",
+    }
+    /// Windows, until milestone C brings the media keys there.
+    SettingsShortcutMediaKeyWindows {
         fr: "Les touches multimédia ne sont pas prises en charge.",
         en: "Media keys aren't supported.",
+    }
+    /// The Shortcuts tab's switch, under the list (G2, SPEC §7).
+    SettingsMediaKeys {
+        fr: "Touches média du clavier",
+        en: "Keyboard media keys",
+    }
+    SettingsMediaKeysHint {
+        fr: "⏯, ⏭, ⏮, Couper le son et Volume ± pilotent la musique quand elle ne joue pas sur ce Mac (Sonos, Spotify Connect). Sinon, elles font comme d'habitude.",
+        en: "⏯, ⏭, ⏮, Mute and Volume ± control the music when it isn't playing on this Mac (Sonos, Spotify Connect). Otherwise they work as usual.",
+    }
+    /// Under the group: why macOS asks for the permission.
+    SettingsMediaKeysFoot {
+        fr: "macOS demande pour cela une autorisation. Tinydial ne lit que ces six touches, jamais le reste de ce que vous tapez.",
+        en: "macOS asks for a permission for this. Tinydial reads only these six keys, never anything else you type.",
+    }
+    SettingsMediaKeysPermission {
+        fr: "Autorisation de lire les touches média",
+        en: "Permission to read the media keys",
+    }
+    /// macOS 26: the list's name.
+    SettingsMediaKeysPath {
+        fr: "Réglages Système → Confidentialité et sécurité → Accessibilité",
+        en: "System Settings → Privacy & Security → Accessibility",
+    }
+    /// macOS 27 renamed the list (same key, `ACCESSIBILITY`, in System
+    /// Settings' strings).
+    SettingsMediaKeysPathDeviceControl {
+        fr: "Réglages Système → Confidentialité et sécurité → Contrôle de l'appareil et accès aux données",
+        en: "System Settings → Privacy & Security → Device Control and Data Access",
+    }
+    /// After the path, while the permission is missing.
+    SettingsMediaKeysAdd {
+        fr: "Si Tinydial n'est pas dans la liste, ajoutez-le avec +. S'il y est déjà activé (après une mise à jour), retirez-le avec − puis ajoutez-le à nouveau.",
+        en: "If Tinydial isn't in the list, add it with +. If it's already turned on there (after an update), remove it with − and add it again.",
+    }
+    SettingsMediaKeysMissing {
+        fr: "Manquante",
+        en: "Missing",
     }
     /// Unreadable in `config.toml`.
     SettingsShortcutInvalid {

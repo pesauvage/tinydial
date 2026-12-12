@@ -79,6 +79,7 @@ const TAG_SHUFFLE: isize = 5;
 const TAG_REPEAT: isize = 6;
 const TAG_AUTOMATION: isize = 10;
 const TAG_LOCAL_NETWORK: isize = 11;
+const TAG_MEDIA_KEYS: isize = 12;
 const TAG_SETTINGS: isize = 20;
 const TAG_LOG: isize = 21;
 const TAG_UPDATES: isize = 22;
@@ -94,6 +95,7 @@ fn event_for(tag: isize) -> Option<TrayEvent> {
         TAG_REPEAT => TrayEvent::Command(Action::Repeat),
         TAG_AUTOMATION => TrayEvent::AllowAutomation,
         TAG_LOCAL_NETWORK => TrayEvent::AllowLocalNetwork,
+        TAG_MEDIA_KEYS => TrayEvent::AllowMediaKeys,
         TAG_SETTINGS => TrayEvent::Settings,
         TAG_LOG => TrayEvent::OpenLog,
         TAG_UPDATES => TrayEvent::Updates,
@@ -194,6 +196,7 @@ struct Items {
     error: Retained<NSMenuItem>,
     automation: Retained<NSMenuItem>,
     local_network: Retained<NSMenuItem>,
+    media_keys: Retained<NSMenuItem>,
     track: InfoLine,
     player: InfoLine,
     volume: VolumeLine,
@@ -542,6 +545,7 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
             error: alert_item(mtm, "", None),
             automation: alert_item(mtm, Text::AllowAutomation.get(), Some((TAG_AUTOMATION, h))),
             local_network: alert_item(mtm, Text::AllowLocalNetwork.get(), Some((TAG_LOCAL_NETWORK, h))),
+            media_keys: alert_item(mtm, Text::AllowMediaKeys.get(), Some((TAG_MEDIA_KEYS, h))),
             track: info_line(mtm, "music.note", images_shown),
             player: info_line(mtm, "hifispeaker", images_shown),
             previous: new_item(mtm, Text::Previous.get(), "backward.fill", Some((TAG_PREVIOUS, h))),
@@ -561,7 +565,9 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
         settings.setKeyEquivalent(ns_string!(","));
         let quit = new_item(mtm, Text::Quit.get(), "power", Some((TAG_QUIT, h)));
         quit.setKeyEquivalent(ns_string!("q"));
-        for item in [&items.error, &items.automation, &items.local_network, &items.track.item, &items.player.item] {
+        for item in
+            [&items.error, &items.automation, &items.local_network, &items.media_keys, &items.track.item, &items.player.item]
+        {
             menu.addItem(item);
         }
         menu.addItem(&items.volume.item);
@@ -788,6 +794,7 @@ impl Tray {
         }
         items.automation.setHidden(!spec.allow_automation);
         items.local_network.setHidden(!spec.allow_local_network);
+        items.media_keys.setHidden(!spec.allow_media_keys);
 
         let state_column = spec.muted || spec.shuffle || spec.repeat;
         items.track.item.setHidden(spec.track.is_none());

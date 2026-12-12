@@ -35,6 +35,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::autostart::{self, LoginItem};
 use crate::config::{self, Config, ConfigStore, Platform};
+use crate::media_keys::{self, MediaKeys, Permission};
 use crate::messages::{self, Lang, Text};
 use crate::player::{Player, SettingsChange, SonosView};
 use crate::shortcuts::label::Keys;
@@ -132,6 +133,18 @@ pub struct View {
     /// Where an invalid `config.toml` was moved at launch (SPEC §7).
     backup_path: Option<String>,
     limits: Limits,
+    /// The keyboard's media keys (G2); `None` on Windows until milestone C.
+    media_keys: Option<MediaKeysView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaKeysView {
+    enabled: bool,
+    permission: Permission,
+    /// macOS 27+: System Settings call the list « Device Control and Data
+    /// Access », not « Accessibility ».
+    device_control: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -239,7 +252,7 @@ fn status_problem(status: &Status, platform: Platform, lang: Lang) -> Option<Str
     let fill = |text: Text, values: &[(&str, &str)]| messages::fill(text.in_lang(lang), values);
     match status {
         Status::Registered | Status::Unset => None,
-        Status::Invalid(ShortcutError::NeedsCmdOrCtrl) => Some(Text::SettingsShortcutNeedsCmdCtrl.in_lang(lang).into()),
+        Status::Invalid(ShortcutError::OptionOnly) => Some(Text::SettingsShortcutOptionOnly.in_lang(lang).into()),
         Status::Invalid(_) => Some(Text::SettingsShortcutInvalid.in_lang(lang).into()),
         Status::Conflict(other) => Some(fill(Text::SettingsShortcutTaken, &[("action", action_name(*other).in_lang(lang))])),
         Status::Refused(_) => Some(fill(Text::SettingsShortcutRefused, &[("os", os_name(platform))])),
@@ -247,12 +260,12 @@ fn status_problem(status: &Status, platform: Platform, lang: Lang) -> Option<Str
 }
 
 /// Why a typed combination is refused, in `lang`.
-fn capture_problem(error: &CaptureError, captured: &Captured, platform: Platform, lang: Lang) -> String {
+fn capture_problem(error: &CaptureError, lang: Lang) -> String {
     let text = match error {
-        CaptureError::Invalid(ShortcutError::NeedsCmdOrCtrl) if captured.option_only() => {
-            Text::SettingsShortcutNeedsCmdCtrlNotOption
+        CaptureError::Invalid(ShortcutError::OptionOnly) => Text::SettingsShortcutOptionOnly,
+        CaptureError::Invalid(ShortcutError::MediaKey(_)) if Platform::CURRENT == Platform::Windows => {
+            Text::SettingsShortcutMediaKeyWindows
         }
-        CaptureError::Invalid(ShortcutError::NeedsCmdOrCtrl) => Text::SettingsShortcutNeedsCmdCtrl,
         CaptureError::Invalid(ShortcutError::MediaKey(_)) => Text::SettingsShortcutMediaKey,
         CaptureError::Invalid(_) => Text::SettingsShortcutUnknownKey,
         CaptureError::NeedsModifier => Text::SettingsShortcutNeedsModifier,
@@ -260,7 +273,6 @@ fn capture_problem(error: &CaptureError, captured: &Captured, platform: Platform
             return messages::fill(Text::SettingsShortcutTaken.in_lang(lang), &[("action", action_name(*other).in_lang(lang))]);
         }
     };
-    let _ = platform;
     text.in_lang(lang).into()
 }
 
@@ -316,6 +328,11 @@ fn view(app: &AppHandle) -> View {
         },
         backup_path: app.state::<ConfigStore>().backup_path().map(|p| p.display().to_string()),
         limits: LIMITS,
+        media_keys: (platform == Platform::MacOs).then(|| MediaKeysView {
+            enabled: config.media_keys,
+            permission: app.try_state::<MediaKeys>().map_or(Permission::Missing, |keys| keys.permission()),
+            device_control: media_keys::device_control_list(),
+        }),
     }
 }
 
@@ -334,6 +351,7 @@ pub enum Change {
     /// The bubble group's « Valeurs par défaut ».
     BubbleDefaults,
     SonosEnabled(bool),
+    MediaKeys(bool),
 }
 
 /// Applies `change` to `config` (bounds are kept by the store).
@@ -352,6 +370,7 @@ pub fn apply(config: &mut Config, change: Change) {
             config.osd_scroll_speed = defaults.osd_scroll_speed;
         }
         Change::SonosEnabled(on) => config.sonos_enabled = on,
+        Change::MediaKeys(on) => config.media_keys = on,
     }
 }
 
@@ -361,7 +380,7 @@ fn controller_change(change: Change, config: &Config) -> Option<SettingsChange> 
         Change::VolumeStep(_) => Some(SettingsChange::VolumeStep(config.volume_step)),
         Change::SonosEnabled(on) => Some(SettingsChange::Sonos(on)),
         Change::OsdEnabled(_) | Change::BubbleDefaults => Some(SettingsChange::Republish),
-        Change::OsdShowPlayer(_) | Change::OsdWidth(_) | Change::OsdScrollSpeed(_) => None,
+        Change::OsdShowPlayer(_) | Change::OsdWidth(_) | Change::OsdScrollSpeed(_) | Change::MediaKeys(_) => None,
     }
 }
 
@@ -403,8 +422,13 @@ fn end_capture(app: &AppHandle) {
 
 // --- Commands ----------------------------------------------------------------
 
+/// Also when the window comes back to the front: the Accessibility
+/// permission may have changed meanwhile.
 #[tauri::command]
 pub fn settings_state(app: AppHandle) -> View {
+    if let Some(keys) = app.try_state::<MediaKeys>() {
+        keys.check();
+    }
     view(&app)
 }
 
@@ -415,6 +439,11 @@ pub fn settings_set(app: AppHandle, change: Change) -> View {
     info!("settings: {change:?} saved");
     if let Change::SonosEnabled(on) = change {
         app.state::<SettingsState>().sonos().enabled = on;
+    }
+    if let Change::MediaKeys(on) = change {
+        if let Some(keys) = app.try_state::<MediaKeys>() {
+            keys.set_enabled(on);
+        }
     }
     if let Some(change) = controller_change(change, &config) {
         tell_player(&app, change);
@@ -479,7 +508,7 @@ pub fn settings_set_shortcut(app: AppHandle, action: String, captured: Captured)
         Err(e) => {
             info!("shortcut {action} = \"{text}\" not kept: {e:?}");
             end_capture(&app);
-            Some(capture_problem(&e, &captured, platform, lang))
+            Some(capture_problem(&e, lang))
         }
         Ok(_) => {
             save(&app, |config| action.set_shortcut_text(&mut config.shortcuts, text.clone()));
@@ -534,7 +563,8 @@ pub fn settings_rescan(app: AppHandle) {
     tell_player(&app, SettingsChange::Rescan);
 }
 
-/// `log`, `automation` or `localNetwork` (System Settings' pages).
+/// `log`, `automation`, `localNetwork` or `accessibility` (System
+/// Settings' pages).
 #[tauri::command]
 pub fn settings_open(app: AppHandle, what: String) {
     let data_dir = app.state::<ConfigStore>().dir().to_owned();
@@ -544,6 +574,11 @@ pub fn settings_open(app: AppHandle, what: String) {
         "automation" => crate::open_with_default_app(tray::AUTOMATION_SETTINGS_URL.into()),
         #[cfg(target_os = "macos")]
         "localNetwork" => crate::open_with_default_app(tray::LOCAL_NETWORK_SETTINGS_URL.into()),
+        "accessibility" => {
+            if let Some(keys) = app.try_state::<MediaKeys>() {
+                keys.request();
+            }
+        }
         other => warn!("settings: nothing to open for {other:?}"),
     }
 }
@@ -800,7 +835,6 @@ mod tests {
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
     const MAC: Platform = Platform::MacOs;
-    const WIN: Platform = Platform::Windows;
 
     #[test]
     fn changes_are_applied_within_bounds() {
@@ -874,7 +908,7 @@ mod tests {
         let statuses = [
             status(Action::VolumeUp, "Ctrl+Alt+Cmd+Up", Status::Registered),
             status(Action::VolumeDown, "", Status::Unset),
-            status(Action::PlayPause, "Alt+Space", Status::Invalid(ShortcutError::NeedsCmdOrCtrl)),
+            status(Action::PlayPause, "Alt+Space", Status::Invalid(ShortcutError::OptionOnly)),
             status(Action::NextTrack, "Ctrl+Alt+Cmd+Up", Status::Conflict(Action::VolumeUp)),
             status(Action::PrevTrack, "Ctrl+Alt+Cmd+Left", Status::Refused("taken".into())),
         ];
@@ -883,7 +917,7 @@ mod tests {
         assert_eq!(views[0], ShortcutView { action: "volume_up", keys: Some(keys.clone()), problem: None });
         assert_eq!(views[1], ShortcutView { action: "volume_down", keys: None, problem: None });
         assert_eq!(views[2].keys, None);
-        assert_eq!(views[2].problem.as_deref(), Some("Ajoutez ⌘ ou ⌃."));
+        assert_eq!(views[2].problem.as_deref(), Some("macOS refuse ⌥ ou ⌥⇧ seuls : ajoutez ⌘ ou ⌃."));
         assert_eq!(views[3].keys, Some(keys));
         assert_eq!(views[3].problem.as_deref(), Some("Déjà utilisé par « Volume + »."));
         assert_eq!(
@@ -904,17 +938,15 @@ mod tests {
 
     #[test]
     fn capture_problems_say_what_to_do() {
-        let typed = |code: &str, alt: bool| Captured { code: code.into(), alt, ..Captured::default() };
-        let needs = CaptureError::Invalid(ShortcutError::NeedsCmdOrCtrl);
-        assert_eq!(capture_problem(&needs, &typed("KeyN", true), MAC, Lang::Fr), "Ajoutez ⌘ ou ⌃ : macOS refuse ⌥ seul.");
-        assert_eq!(capture_problem(&needs, &typed("KeyN", false), MAC, Lang::Fr), "Ajoutez ⌘ ou ⌃.");
-        assert_eq!(capture_problem(&CaptureError::NeedsModifier, &typed("KeyN", false), WIN, Lang::Fr), "Ajoutez Ctrl, Alt ou Win.");
-        assert_eq!(
-            capture_problem(&CaptureError::Taken(Action::PrevTrack), &typed("KeyN", false), MAC, Lang::Fr),
-            "Déjà utilisé par « Précédent »."
-        );
+        let option = CaptureError::Invalid(ShortcutError::OptionOnly);
+        assert_eq!(capture_problem(&option, Lang::Fr), "macOS refuse ⌥ ou ⌥⇧ seuls : ajoutez ⌘ ou ⌃.");
+        assert_eq!(capture_problem(&CaptureError::NeedsModifier, Lang::Fr), "Ajoutez Ctrl, Alt ou Win.");
+        assert_eq!(capture_problem(&CaptureError::Taken(Action::PrevTrack), Lang::Fr), "Déjà utilisé par « Précédent ».");
         let media = CaptureError::Invalid(ShortcutError::MediaKey("MediaPlayPause".into()));
-        assert_eq!(capture_problem(&media, &typed("MediaPlayPause", false), MAC, Lang::En), "Media keys aren't supported.");
+        assert_eq!(
+            capture_problem(&media, Lang::En),
+            "Media keys aren't shortcuts: turn on “Keyboard media keys” below the list."
+        );
     }
 
     #[test]

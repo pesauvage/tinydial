@@ -61,6 +61,9 @@ pub const AUTOMATION_SETTINGS_URL: &str =
 #[cfg(target_os = "macos")]
 pub const LOCAL_NETWORK_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
+#[cfg(target_os = "macos")]
+pub const ACCESSIBILITY_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 /// The header for a target: « Arc Ultra + One (Sonos) · 45 % », or
 /// « Spotify · son coupé ».
@@ -126,6 +129,9 @@ pub struct TrayView {
     /// The Sonos discovery failed as a missing Local Network permission does
     /// (a hint, not a proof: `SonosError::may_need_local_network_permission`).
     pub local_network_denied: bool,
+    /// The media keys are on, but the Accessibility permission is missing
+    /// (G2): they stay with the system.
+    pub accessibility_missing: bool,
 }
 
 impl TrayView {
@@ -158,6 +164,8 @@ pub struct MenuSpec {
     pub allow_automation: bool,
     /// « Autoriser l'accès au réseau local… », clickable.
     pub allow_local_network: bool,
+    /// « Autoriser Tinydial à utiliser les touches média… », clickable.
+    pub allow_media_keys: bool,
     /// Title and artist (the subtitle).
     pub track: Option<NowPlaying>,
     /// The player line: « Spotify · 45 % », « Aucun lecteur trouvé »…
@@ -199,6 +207,7 @@ pub fn menu_spec(view: &TrayView) -> MenuSpec {
         error: view.error.as_ref().map(|e| Text::ErrorLine.fill(&[("message", e)])),
         allow_automation: view.automation_denied,
         allow_local_network: view.local_network_denied,
+        allow_media_keys: view.accessibility_missing,
         track: if has_target { view.track.clone() } else { None },
         player: view.header_line(),
         player_hint: (view.header == Header::NoTarget(Text::NoPlayer.get())).then_some(Text::NoPlayerHint.get()),
@@ -283,6 +292,7 @@ pub enum TrayEvent {
     Volume(u8),
     AllowAutomation,
     AllowLocalNetwork,
+    AllowMediaKeys,
     Settings,
     OpenLog,
     Updates,
@@ -542,7 +552,7 @@ mod tests {
         assert!(!spec.muted && spec.mute_enabled);
         assert!(!spec.shuffle && spec.shuffle_enabled && !spec.repeat && spec.repeat_enabled, "unknown: unchecked");
         assert_eq!(spec.error, None);
-        assert!(!spec.allow_automation && !spec.allow_local_network);
+        assert!(!spec.allow_automation && !spec.allow_local_network && !spec.allow_media_keys);
     }
 
     #[test]
@@ -636,11 +646,12 @@ mod tests {
             error: Some("Spotify ne répond pas".into()),
             automation_denied: true,
             local_network_denied: true,
+            accessibility_missing: true,
             ..playing()
         };
         let spec = menu_spec(&view);
         assert_eq!(spec.error.as_deref(), Some("Erreur : Spotify ne répond pas"));
-        assert!(spec.allow_automation && spec.allow_local_network);
+        assert!(spec.allow_automation && spec.allow_local_network && spec.allow_media_keys);
         assert!(spec.next_enabled, "a permission line does not grey the commands");
     }
 
