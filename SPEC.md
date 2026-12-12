@@ -111,7 +111,16 @@ Le mode API s'active dans les Réglages (§7), qui affichent cet avertissement :
 Les raccourcis pilotent **une seule cible** à la fois. Elle est choisie à chaque action,
 dans cet ordre :
 1. un **groupe Sonos en lecture** (`PLAYING` ou `TRANSITIONING`). S'il y en a plusieurs :
-   celui piloté en dernier, sinon le premier par ordre alphabétique ;
+   celui piloté en dernier, sinon le premier par ordre alphabétique. Un groupe sur
+   l'**entrée TV ou l'entrée ligne** ne compte en lecture que si l'app Spotify locale ne
+   joue pas : l'Arc Ultra reste `PLAYING` sur l'entrée TV même télé éteinte, et volait
+   la cible (décision A de l'utilisateur, 12/12/2026, essais de C ; codée en D6, les deux
+   systèmes). Une source illisible ne compte pas comme une entrée. Spotify Connect n'est
+   pas concerné : une Sonos en Spotify Connect garde la règle 1. Pour cela, la source d'un
+   groupe en lecture est lue quand l'app Spotify est lancée (~12 ms par groupe), et l'état
+   de l'app quand seuls des groupes sur une entrée jouent. Vérifié sur le PC (D6) : Arc
+   Ultra `PLAYING` sur l'entrée TV, télé éteinte, Spotify du PC en lecture : Volume +
+   va à Spotify par la règle 2 (lecture des lecteurs en 17 ms) ;
 2. sinon, l'**app Spotify locale**, si elle est en lecture ;
 3. sinon (mode API), un **appareil Spotify en lecture** (`is_playing`, et non
    restreint) ;
@@ -748,9 +757,16 @@ Toutes les erreurs sont écrites dans le log (§8).
 - Position, sur l'**écran où le système affiche sa propre bulle de volume** (décision de
   l'utilisateur, 08/12/2026, tâche D6 ; jusque-là, l'écran qui contient le curseur) :
   - macOS : l'écran de la **fenêtre active**, comme la bulle de volume de macOS (vu par
-    l'utilisateur avec deux écrans), et non celui de la souris ;
-  - Windows : le même écran que la bulle de volume de Windows 11, à vérifier sur le PC
-    de l'utilisateur (C) ;
+    l'utilisateur avec deux écrans), et non celui de la souris. C'est
+    `NSScreen.mainScreen` : l'écran de la fenêtre qui reçoit le clavier, quelle que
+    soit l'app, lu à chaque bulle ; Tinydial, app « accessoire » jamais active, le lit
+    quand même à jour. Sans fenêtre active (Bureau, Finder sans fenêtre) : l'écran du
+    dernier clic, où macOS met aussi sa bulle. Vérifié en D6 (12/12/2026, deux écrans) ;
+    `CGWindowListCopyWindowInfo` (fenêtre au premier plan) ne dit rien sans fenêtre ;
+    l'écran de la barre des menus active n'a pas d'API publique et n'a pas été comparé ;
+  - Windows : l'**écran principal**, où Windows 11 affiche toujours sa bulle de volume,
+    quels que soient la souris et la fenêtre active (relevé en C, 08/12/2026, deux
+    écrans) ;
 - Place sur cet écran :
   - macOS : **en haut au centre**, 6 pt sous l'encoche (`NSScreen.safeAreaInsets`), ou
     6 pt sous la barre des menus sur un écran sans encoche. Une bulle détachée, jamais
@@ -785,7 +801,7 @@ Toutes les erreurs sont écrites dans le log (§8).
     « Tinydial n'est pas autorisé à piloter Spotify : voir son menu » / « Tinydial isn't
     allowed to control Spotify. See its menu. » (reformulé en F0 : avec le nouveau nom,
     l'ancienne tournure dépassait 64 caractères ; choix de l'utilisateur) ; la ligne du
-    menu « Autoriser Tinydial à piloter Spotify… » ouvre la bonne page des Réglages
+    menu « Autoriser le pilotage de Spotify… » ouvre la bonne page des Réglages
     Système. Un test unitaire borne la longueur des messages de la bulle.
 - **Défilement** d'une ligne trop longue (titre, artiste, nom du lecteur), au lieu de
   couper le texte :
@@ -899,12 +915,11 @@ que l'OSD soit activé ou non.
   Répétition
 ──────────────
 ⚙ Réglages…                 ⌘,
-▤ Ouvrir le journal
 ⇩ Mises à jour…                       (ouvre la page Releases GitHub ; version dans Réglages)
 ⏻ Quitter                   ⌘Q
 ```
 - Une icône SF Symbol (image *template*) sur chaque ligne : `music.note`, `hifispeaker`,
-  `backward.fill`, `play.fill` / `pause.fill`, `forward.fill`, `gearshape`, `doc.text`,
+  `backward.fill`, `play.fill` / `pause.fill`, `forward.fill`, `gearshape`,
   `arrow.down.circle`, `power`. **macOS 27 masque par défaut les images des lignes de
   menu** (`NSMenuItem.preferredImageVisibility`, absent de macOS 26) : Tinydial suit le
   système (pas d'icônes sur macOS 27, icônes sur macOS 26), sauf l'icône d'alerte
@@ -951,11 +966,26 @@ que l'OSD soit activé ou non.
     Updates… ») ; la version est dans Réglages → Général.
   - **Largeur fixe** : titre, artiste et nom du lecteur sont des lignes dessinées par
     Tinydial (vues propres, comme le curseur), qui prennent la largeur du menu et
-    coupent leur texte avec « … ». La largeur ne dépend plus du morceau : **257 pt** en
-    français, 273 pt en anglais (avant G1 : 373 pt, plus avec un titre long). Le conseil
-    sous « Aucun lecteur trouvé » reste entier (261 pt). Les lignes d'alerte (erreur,
-    autorisations) restent des lignes ordinaires et élargissent le menu tant qu'elles
-    sont là (« Autoriser Tinydial à piloter Spotify… » : 389 pt).
+    coupent leur texte avec « … ». La largeur ne dépend plus du morceau : **243 pt** en
+    français, 259 pt en anglais (avant G1 : 373 pt, plus avec un titre long ; 257 et
+    273 pt jusqu'à D6, où l'icône des lignes d'alerte cachées gardait une colonne
+    d'images). Le conseil sous « Aucun lecteur trouvé » reste entier (261 pt).
+  - **Lignes d'alerte** (erreur, autorisations) : dessinées par Tinydial aussi (D6,
+    choix de l'utilisateur, 12/12/2026), elles n'élargissent plus le menu. Avant, lignes
+    ordinaires, elles l'élargissaient tant qu'elles étaient là (458 pt avec « Autoriser
+    Tinydial à utiliser les touches média… », vu par l'utilisateur en C), par leur texte,
+    par la colonne d'images de leur icône et par la colonne des raccourcis. Elles :
+    - prennent la largeur du menu, sur **3 lignes au plus** (coupées avec « … ») ;
+    - montrent l'icône d'alerte orange dans la colonne des coches quand le menu la
+      montre, le texte aligné sur les autres titres ; sinon, l'icône à la place du texte
+      et le texte 20 pt plus loin ;
+    - ont 24 pt de haut sur une ligne et le survol des lignes du menu (couleur d'accent,
+      coins arrondis, texte blanc), mesurés pareils au pixel près sur macOS 27 ;
+      cliquables (une autorisation) ou grisées (l'erreur) ;
+    - textes raccourcis (choix de l'utilisateur) : « Autoriser le pilotage de
+      Spotify… », « Autoriser le réseau local… », « Autoriser les touches média… » ;
+      « Allow Spotify Control… », « Allow Local Network… », « Allow Media Keys… ».
+    Sur macOS 26 (images visibles), l'icône va dans la colonne d'images : **à vérifier**.
   - Ces lignes suivent la colonne des coches, que macOS ne montre que si une ligne est
     cochée (les titres reculent de 13,5 pt sans elle). Mesuré sur macOS 27, images
     masquées ; sur macOS 26, elles dessinent aussi leur image (`music.note`,
@@ -1004,9 +1034,9 @@ que l'OSD soit activé ou non.
   - Pas de ligne de permission : Windows n'en demande pas pour piloter Spotify, et Tinydial
     n'ajoute pas de règle de pare-feu (§4 *Sonos*).
 - Anglais (D5) : les commandes en majuscules de titre, comme les menus de macOS
-  (« Previous », « Play », « Settings… », « Open Log », « Tinydial x.y.z — Check for
-  Updates », « Quit », « Allow Tinydial to Control Spotify… », « Allow Local Network
-  Access… ») ; les lignes d'état en minuscules (« Looking for players… », « No player
+  (« Previous », « Play », « Settings… », « Tinydial x.y.z — Check for
+  Updates », « Quit », « Allow Spotify Control… », « Allow Local Network… », « Allow Media
+  Keys… ») ; les lignes d'état en minuscules (« Looking for players… », « No player
   found », « Error: … »). Le volume s'écrit « 45 % » en français (espace fine
   insécable, comme la bulle) et « 45% » en anglais.
 
@@ -1020,12 +1050,12 @@ que l'OSD soit activé ou non.
 - Mode API, reconnexion nécessaire ou à J-7 : voir §3.
 - Permission macOS manquante : la ligne nomme la permission, avec une icône d'alerte
   orange, et elle est **cliquable** (ouvre la page concernée des Réglages Système) :
-  - Automatisation : « Autoriser Tinydial à piloter Spotify… », après un refus (`-1743`),
+  - Automatisation : « Autoriser le pilotage de Spotify… », après un refus (`-1743`),
     jusqu'à la prochaine lecture réussie de Spotify ;
-  - Réseau local : « Autoriser l'accès au réseau local… », jusqu'à la prochaine
+  - Réseau local : « Autoriser le réseau local… », jusqu'à la prochaine
     découverte réussie. Elle repose sur un indice (échec de la découverte avec
     `EHOSTUNREACH`, §9 B3) : aucune API ne dit si la permission est accordée ;
-  - Accessibilité (G2) : « Autoriser Tinydial à utiliser les touches média… », quand
+  - Accessibilité (G2) : « Autoriser les touches média… », quand
     les touches média sont activées (§7) et que la permission manque
     (lue auprès de WindowServer, §2), jusqu'à ce qu'elle soit accordée.
 - Erreur d'une action (raccourci, clic du menu) : « Erreur : <message> » au-dessus de
@@ -1115,9 +1145,12 @@ change met le menu à jour d'après sa réponse.
 ## 7. Réglages et configuration
 
 ### Fenêtre Réglages
-Sur macOS, quatre onglets avec icône dans la barre d'outils (Lecteurs, Mode API,
-Raccourcis, Général) ; sous Windows, un volet de navigation à gauche, comme les
-Paramètres de Windows 11. Contrôles natifs imités, couleur d'accent du système transmise
+Sur macOS, quatre onglets avec icône dans la barre d'outils ; sous Windows, un volet de
+navigation à gauche, comme les Paramètres de Windows 11. Ordre, le même sur les deux
+systèmes : **Général, Raccourcis, Lecteurs, Mode API** (choix de l'utilisateur pendant les
+essais de C, 12/12/2026, tâche D6 ; jusque-là Lecteurs, Mode API, Raccourcis, Général).
+À la première ouverture, les Réglages montrent le premier onglet ; ensuite, le dernier
+montré (mémoire seulement). Les sections ci-dessous gardent l'ordre de leur écriture. Contrôles natifs imités, couleur d'accent du système transmise
 par Rust (Windows : `UISettings`, la nuance foncée en clair et la claire en sombre,
 comme la bulle). Sous Windows, la page et sa barre de titre suivent le mode des
 applications, comme les autres fenêtres ; la bulle et le menu suivent le mode Windows.
@@ -1325,7 +1358,9 @@ repeat        = ""
 - Il contient les requêtes Spotify (méthode, endpoint, code, durée), les actions Sonos
   (enceinte, action SOAP, code, durée) et les erreurs.
 - **Jamais de token** dans le log.
-- Accessible via le menu « Ouvrir le journal ».
+- Accessible par le lien « Ouvrir le journal » en bas de Réglages → Général. La ligne
+  « Ouvrir le journal » du menu est retirée (Mac et Windows, demande de l'utilisateur,
+  12/12/2026, D6).
 
 ### macOS
 - `.dmg` pour puce Apple seulement (`Tinydial_<version>_aarch64.dmg`, cible
@@ -2084,12 +2119,29 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
       au jalon C : accent, état de Spotify, noms des touches, clé `Run`, WebView2) ;
     - limite : un raccourci gardé par une autre app (⌘Espace de Raycast) ne peut pas
       être saisi (§7).
-- ⏳ **D6. Écran de la bulle** (§5 *Affichage*, décision de l'utilisateur, 08/12/2026) :
+- ✅ **D6. Écran de la bulle** (§5 *Affichage*, décision de l'utilisateur, 08/12/2026) :
   la bulle s'affiche sur l'écran où le système affiche sa propre bulle de volume, et non
-  plus sur celui de la souris. macOS : l'écran de la fenêtre active. Windows : à
-  relever sur le PC de l'utilisateur. *Terminé quand* la bulle et celle du système
+  plus sur celui de la souris. macOS : l'écran de la fenêtre active. Windows : l'écran
+  principal (relevé en C). *Terminé quand* la bulle et celle du système
   apparaissent sur le même écran, avec deux écrans, la souris sur l'un et la fenêtre
   active sur l'autre, sur Mac et sur Windows.
+  - macOS ✅ (12/12/2026, deux écrans : grand écran à gauche avec la barre des menus
+    principale, MacBook à droite) : `NSScreen.mainScreen` comparé, par une sonde, à
+    l'écran de la fenêtre au premier plan et à celui de la souris. Essais de
+    l'utilisateur, app de dev : fenêtre active sur le grand écran et souris sur le
+    MacBook, ⌃⌥⌘↑ puis Volume + : les deux bulles sur le grand écran ; Bureau du MacBook
+    cliqué (aucune fenêtre) et souris sur le grand écran, ⌃⌥⌘↓ puis Volume − : les deux
+    sur le MacBook. Le journal donne l'écran de chaque bulle (`osd: on the screen at`).
+  - Windows ✅ (12/12/2026, PC de l'utilisateur, deux écrans, principal à gauche) :
+    `MonitorFromPoint((0, 0), MONITOR_DEFAULTTOPRIMARY)`. Fenêtre active et souris sur
+    l'écran de droite, Ctrl+Alt+Maj+↑ puis Volume + : les deux bulles sur l'écran de
+    gauche (`shown at (796, 956)`). 399 tests verts sur le PC (un test de Réglages
+    attendait le texte du Mac pour une touche média : corrigé).
+  - Retouches des essais de C, dans la même tâche : entrée TV derrière Spotify (§1,
+    règle 1) ; ordre des onglets des Réglages (§7) ; lignes d'alerte du menu du Mac à
+    la largeur du menu, textes raccourcis (§6 *Largeur du menu*) ; « Ouvrir le journal »
+    retiré du menu (§8). App installée sur le Mac (12/12/2026) : menu, survol des lignes
+    d'alerte et ordre des onglets validés par l'utilisateur.
 
 ### Jalon E — Mode API Spotify
 - ⏳ **E1.** Auth (§3) : PKCE, serveur de callback, `token.json` (0600 / DPAPI), refresh
