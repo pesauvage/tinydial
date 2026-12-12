@@ -147,10 +147,12 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
 - Découverte (durée) : ✅ les 2 enceintes à 525 et 681 ms, fin à 739 ms, topologie
   en 435 ms environ.
 - Pare-feu (invite ou non) : aucune règle pour `tinydial.exe`, `NotifyOnListen` à
-  True ; la découverte marche sans règle. Invite vue ou non : à demander.
+  True ; la découverte marche sans règle ; aucune invite signalée par l'utilisateur
+  pendant les essais. README : invite possible, autoriser les réseaux privés.
 - Plusieurs cartes réseau : ✅ les deux cartes Wi-Fi Direct en link-local ne gênent
   pas.
-- Wi-Fi coupé puis rallumé : à faire.
+- Wi-Fi coupé puis rallumé : non refait à part (le PC est passé en Ethernet) ; le réveil
+  du 08/12 (réseau revenu, Sonos retrouvées seules 7 s après) couvre le cas.
 - Commandes sur le groupe : ✅ groupe « Arc Ultra + One » à 13 % (Arc 14, One 12) :
   volume ±5 en 32 à 42 ms, pause et lecture en 60 ms environ, suivant en 48 ms,
   précédent en 71 ms. Volumes remis à 13, 14 et 12.
@@ -252,6 +254,7 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
 (`shown at (2716, 956)` sur le second écran).
 
 ## Corrections (commits)
+- f07c6ea : partie Windows du README (validée par l'utilisateur).
 - 9d0c696 : aléatoire grisé pour Spotify sous Windows ; répétition écrite gardée 2 s.
 - 0e23513 : éditeur de l'installeur.
 - ef6e5b6 : répétition du volume avec une app administrateur au premier plan (UIPI).
