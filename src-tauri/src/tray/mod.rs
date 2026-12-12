@@ -27,7 +27,9 @@
 //! ──────────
 //! ⚙ Réglages…                  ⌘,
 //! ▤ Ouvrir le journal
-//! ⇩ Mises à jour…                         (the version is in Settings, G1)
+//! ⇩ Mises à jour…                         (the version is in Settings, G1;
+//!                                          « Installer la version x.y.z et
+//!                                          relancer » once downloaded, G3)
 //! ⏻ Quitter                    ⌘Q
 //! ```
 
@@ -53,7 +55,9 @@ use fallback as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
 
-/// « Mises à jour… » opens this page (SPEC §6).
+/// « Mises à jour… » opens this page where Tinydial cannot update itself
+/// yet (Windows, until milestone C).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const RELEASES_URL: &str = "https://github.com/pesauvage/tinydial/releases";
 #[cfg(target_os = "macos")]
 pub const AUTOMATION_SETTINGS_URL: &str =
@@ -145,6 +149,42 @@ impl TrayView {
     }
 }
 
+/// The updates line (G3, SPEC §6): what the updater is doing (macOS until
+/// milestone C).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum UpdatesLine {
+    /// « Mises à jour… »: a click checks now.
+    #[default]
+    Check,
+    /// « Recherche de mises à jour… », greyed.
+    Checking,
+    /// « Téléchargement de la version x.y.z… », greyed.
+    Downloading(String),
+    /// « Installer la version x.y.z et relancer »: a click installs it.
+    Install(String),
+    /// « Installation… », greyed.
+    Installing,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl UpdatesLine {
+    pub fn title(&self) -> String {
+        match self {
+            UpdatesLine::Check => Text::Updates.get().to_owned(),
+            UpdatesLine::Checking => Text::UpdatesChecking.get().to_owned(),
+            UpdatesLine::Downloading(version) => Text::UpdatesDownloading.fill(&[("version", version)]),
+            UpdatesLine::Install(version) => Text::UpdatesInstall.fill(&[("version", version)]),
+            UpdatesLine::Installing => Text::UpdatesInstalling.get().to_owned(),
+        }
+    }
+
+    /// Whether a click does something.
+    pub fn enabled(&self) -> bool {
+        matches!(self, UpdatesLine::Check | UpdatesLine::Install(_))
+    }
+}
+
 /// Play/Pause line: what a click would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayPauseLine {
@@ -188,6 +228,9 @@ pub struct MenuSpec {
     pub shuffle_enabled: bool,
     pub repeat: bool,
     pub repeat_enabled: bool,
+    /// The updates line; not from the view, the updater sets it
+    /// ([`set_updates_line`]).
+    pub updates: UpdatesLine,
 }
 
 /// The menu for `view` (SPEC §6, *Variantes de l'en-tête*): the commands
@@ -223,6 +266,7 @@ pub fn menu_spec(view: &TrayView) -> MenuSpec {
         shuffle_enabled: switches,
         repeat: switches && view.repeat == Some(true),
         repeat_enabled: switches,
+        updates: UpdatesLine::default(),
     }
 }
 
@@ -437,8 +481,23 @@ fn wait_for_refresh(since: u64, timeout: Duration) -> bool {
     true
 }
 
+/// The updates line, set by the updater from its own thread.
+static UPDATES_LINE: Mutex<UpdatesLine> = Mutex::new(UpdatesLine::Check);
+
+/// The latest view, with the current updates line.
 fn latest() -> Option<(MenuSpec, IconChoice)> {
-    LATEST.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    let mut latest = LATEST.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some((spec, _)) = latest.as_mut() {
+        spec.updates = UPDATES_LINE.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    }
+    latest
+}
+
+/// Shows `line` as the menu's updates line (G3). From any thread.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn set_updates_line(app: &AppHandle, line: UpdatesLine) {
+    *UPDATES_LINE.lock().unwrap_or_else(PoisonError::into_inner) = line;
+    on_main(app, apply_latest);
 }
 
 /// Shows `view` in the menu and the icon. From any thread.

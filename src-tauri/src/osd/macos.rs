@@ -842,6 +842,7 @@ fn message_symbol(icon: OsdIcon) -> &'static str {
         OsdIcon::Muted => "speaker.slash.fill",
         OsdIcon::Shuffle => "shuffle",
         OsdIcon::Repeat => "repeat",
+        OsdIcon::Update => "arrow.down.circle",
     }
 }
 

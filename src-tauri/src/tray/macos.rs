@@ -206,6 +206,8 @@ struct Items {
     next: Retained<NSMenuItem>,
     shuffle: Retained<NSMenuItem>,
     repeat: Retained<NSMenuItem>,
+    /// « Mises à jour… », or what the updater is doing (G3).
+    updates: Retained<NSMenuItem>,
 }
 
 /// The volume slider's line (SPEC §6, G1).
@@ -555,6 +557,7 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
             mute: new_item(mtm, Text::MenuMute.get(), "speaker.slash", Some((TAG_MUTE, h))),
             shuffle: new_item(mtm, Text::Shuffle.get(), "shuffle", Some((TAG_SHUFFLE, h))),
             repeat: new_item(mtm, Text::Repeat.get(), "repeat", Some((TAG_REPEAT, h))),
+            updates: new_item(mtm, Text::Updates.get(), "arrow.down.circle", Some((TAG_UPDATES, h))),
         };
         items.track.item.setHidden(true);
         items.player.set(Text::Searching.get(), None, false, false);
@@ -582,7 +585,7 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&settings);
         menu.addItem(&new_item(mtm, Text::OpenLog.get(), "doc.text", Some((TAG_LOG, h))));
-        menu.addItem(&new_item(mtm, Text::Updates.get(), "arrow.down.circle", Some((TAG_UPDATES, h))));
+        menu.addItem(&items.updates);
         menu.addItem(&quit);
 
         let volume_images: Vec<_> = VOLUME_IMAGES.iter().map(|(one, two)| template_image(one, two)).collect();
@@ -830,6 +833,9 @@ impl Tray {
         };
         set_title(&items.play_pause, title);
         items.play_pause.setImage(symbol(image).as_deref());
+
+        set_title(&items.updates, &spec.updates.title());
+        items.updates.setEnabled(spec.updates.enabled());
     }
 
     fn apply_icon(&mut self, icon: IconChoice) {

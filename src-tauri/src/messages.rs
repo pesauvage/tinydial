@@ -355,11 +355,58 @@ texts! {
         fr: "Ouvrir le journal",
         en: "Open Log",
     }
-    /// Opens the Releases page on GitHub (no auto-update in v1). Short, as
-    /// it sets the menu's width (G1); the version is in Settings → General.
+    /// Checks for updates now (G3; Windows: opens the Releases page until
+    /// milestone C). Short, as it sets the menu's width (G1); the version
+    /// is in Settings → General.
     Updates {
         fr: "Mises à jour…",
         en: "Check for Updates…",
+    }
+    /// The updates line while a check runs (greyed).
+    UpdatesChecking {
+        fr: "Recherche de mises à jour…",
+        en: "Checking for Updates…",
+    }
+    /// The updates line while a version downloads (greyed).
+    UpdatesDownloading {
+        fr: "Téléchargement de la version {version}…",
+        en: "Downloading Version {version}…",
+    }
+    /// The updates line once a version is downloaded and verified: a click
+    /// installs it and relaunches Tinydial (SPEC §8 *Releases*).
+    UpdatesInstall {
+        fr: "Installer la version {version} et relancer",
+        en: "Install Version {version} and Relaunch",
+    }
+    /// The updates line while the new version is put in place (greyed).
+    UpdatesInstalling {
+        fr: "Installation…",
+        en: "Installing…",
+    }
+    /// Bubble after a check asked from the menu: nothing newer.
+    UpdatesUpToDate {
+        fr: "Tinydial est à jour ({version})",
+        en: "Tinydial is up to date ({version})",
+    }
+    /// Bubble after a check asked from the menu: a version was downloaded.
+    UpdatesReady {
+        fr: "Version {version} prête : installez-la depuis le menu",
+        en: "Version {version} is ready: install it from the menu",
+    }
+    /// Error bubble: GitHub could not be reached, or answered badly.
+    UpdatesCheckFailed {
+        fr: "Impossible de vérifier les mises à jour",
+        en: "Can't check for updates",
+    }
+    /// Error bubble: the download does not match its signature.
+    UpdatesBadSignature {
+        fr: "Mise à jour refusée : signature non valide",
+        en: "Update refused: invalid signature",
+    }
+    /// Error bubble: the new version could not be put in place.
+    UpdatesInstallFailed {
+        fr: "Impossible d'installer la mise à jour",
+        en: "Can't install the update",
     }
     Quit {
         fr: "Quitter",
@@ -801,6 +848,15 @@ texts! {
     SettingsLaunchUndecided {
         fr: "Activé tout seul après la première action réussie",
         en: "Turns on by itself after the first successful action",
+    }
+    /// General tab (G3, SPEC §7): the daily check for updates.
+    SettingsUpdateCheck {
+        fr: "Rechercher les mises à jour automatiquement",
+        en: "Check for updates automatically",
+    }
+    SettingsUpdateCheckHint {
+        fr: "Une fois par jour, sur GitHub. Rien ne s'installe sans votre clic dans le menu.",
+        en: "Once a day, on GitHub. Nothing is installed until you click in the menu.",
     }
     SettingsLaunchFailed {
         fr: "Impossible de modifier ce réglage : voir le journal.",

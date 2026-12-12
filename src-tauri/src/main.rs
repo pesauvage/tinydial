@@ -19,6 +19,7 @@ mod system;
 #[cfg(test)]
 mod test_support;
 mod tray;
+mod updates;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -35,6 +36,7 @@ use media_keys::MediaKeys;
 use player::Player;
 use shortcuts::{ActionEvent, KeyState, ShortcutManager};
 use tray::TrayEvent;
+use updates::Updates;
 
 /// Benchmark hook for step 1: `tinydial --bench-settings` opens the settings window
 /// after 10 s and closes it 10 s later, so memory can be measured before,
@@ -46,12 +48,16 @@ const OPEN_SETTINGS_FLAG: &str = "--open-settings";
 fn main() {
     sonos::cli::exit_if_requested();
     #[cfg(target_os = "macos")] spotify_mac::cli::run_if_requested(); // dev tool, exits
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // A second launch focuses the running instance by opening its settings.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             settings::open(app);
         }))
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    // Updates (G3): macOS only until milestone C.
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    builder
         .invoke_handler(tauri::generate_handler![
             texts,
             settings::settings_state,
@@ -107,6 +113,7 @@ fn main() {
                 register_shortcuts(app, player.clone());
                 app.manage(MediaKeys::start(player, config.media_keys));
             }
+            app.manage(Updates::start(app.handle()));
             dev::start_if_requested(app.handle(), player.as_ref());
 
             if std::env::args().any(|a| a == BENCH_FLAG) {
@@ -250,7 +257,14 @@ fn on_tray_event(app: &AppHandle, player: Option<&Player>, log_path: &std::path:
         },
         TrayEvent::Settings => settings::open(app),
         TrayEvent::OpenLog => open_with_default_app(log_path.into()),
-        TrayEvent::Updates => open_with_default_app(tray::RELEASES_URL.into()),
+        TrayEvent::Updates => {
+            info!("updates line from the menu");
+            if cfg!(target_os = "macos") {
+                app.state::<Updates>().clicked();
+            } else {
+                open_with_default_app(tray::RELEASES_URL.into());
+            }
+        }
         #[cfg(target_os = "macos")]
         TrayEvent::AllowAutomation => open_with_default_app(tray::AUTOMATION_SETTINGS_URL.into()),
         #[cfg(target_os = "macos")]

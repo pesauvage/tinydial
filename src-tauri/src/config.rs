@@ -60,6 +60,9 @@ pub struct Config {
     /// The keyboard's media keys (G2, SPEC §7): off by default; on macOS
     /// they need the Accessibility permission.
     pub media_keys: bool,
+    /// The daily check for updates (G3, SPEC §8 *Releases*): on by default;
+    /// off, only the menu's line checks.
+    pub update_check: bool,
     pub spotify_api: SpotifyApi,
     pub shortcuts: Shortcuts,
 }
@@ -77,6 +80,7 @@ impl Default for Config {
             sonos_enabled: true,
             sonos_hosts: Vec::new(),
             media_keys: false,
+            update_check: true,
             spotify_api: SpotifyApi::default(),
             shortcuts: Shortcuts::default(),
         }
@@ -511,6 +515,7 @@ mod tests {
         assert_eq!(config.spotify_api.client_id, "");
         assert_eq!(config.spotify_api.redirect_port, 8765);
         assert!(!config.media_keys);
+        assert!(config.update_check);
         assert_eq!(config.shortcuts, Shortcuts::defaults_for(Platform::CURRENT));
     }
 
@@ -713,6 +718,7 @@ mod tests {
                 redirect_port: 9000,
             },
             media_keys: true,
+            update_check: false,
             shortcuts: Shortcuts {
                 volume_up: String::new(),
                 mute: "Ctrl+Alt+Shift+M".into(),

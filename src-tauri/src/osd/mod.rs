@@ -73,6 +73,10 @@ pub enum OsdIcon {
     Shuffle,
     /// « Répétition : oui / non » (G1).
     Repeat,
+    /// The result of a check for updates asked from the menu (G3; macOS
+    /// until milestone C).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Update,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

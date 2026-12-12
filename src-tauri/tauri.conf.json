@@ -37,5 +37,14 @@
         "installMode": "currentUser"
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlDMEUwN0QwNjMyNjdEMjkKUldRcGZTWmowQWNPbkgzT3pyelpUMGI1Y2VLQWdKRTNXb0ZMYy9DbnVCQ05HejFma0l3WXo4RXYK",
+      "endpoints": [
+        "https://github.com/pesauvage/tinydial/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true
+    }
   }
 }
