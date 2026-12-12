@@ -22,7 +22,7 @@ use std::panic::AssertUnwindSafe;
 use std::ptr::{null_mut, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::{autoreleasepool, Retained};
@@ -32,7 +32,7 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventMask, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy,
-    CGEventType, CGPreflightPostEventAccess,
+    CGEventType, CGPreflightListenEventAccess, CGPreflightPostEventAccess,
 };
 use objc2_foundation::{NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSProcessInfo, NSString};
 use tracing::{debug, error, info, warn};
@@ -51,20 +51,49 @@ const RECHECK_AFTER: f64 = 0.5;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    fn AXIsProcessTrusted() -> u8;
     fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
     static kAXTrustedCheckOptionPrompt: *const c_void;
 }
 
-/// Tinydial has the Accessibility permission, as TCC says at this moment.
-///
-/// Not `AXIsProcessTrusted`: it keeps its answer and asks TCC again only
+/// What macOS answers, three ways, about the permission. Each keeps an
+/// answer of its own (12/12/2026): `AXIsProcessTrusted` asks TCC again only
 /// when the list's notification comes, which can be before TCC has the
-/// change. After a removal it kept saying "granted", and the tap stayed
-/// (12/12/2026). Posting events, which an active tap needs and which
-/// WindowServer checked when the permission went, follows the same list and
-/// asks TCC at every call (2 to 5 ms).
+/// change (it kept "granted" after a removal); posting events kept "refused"
+/// after the permission was given. Which one follows the list: being
+/// measured (G2, 12/12/2026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Reads {
+    ax: bool,
+    post: bool,
+    listen: bool,
+}
+
+impl Reads {
+    fn now() -> Self {
+        Self {
+            // SAFETY: no arguments; asks TCC, or answers from its cache.
+            ax: unsafe { AXIsProcessTrusted() != 0 },
+            post: CGPreflightPostEventAccess(),
+            listen: CGPreflightListenEventAccess(),
+        }
+    }
+
+    /// Without a tap, any "granted" is worth a try: WindowServer checks the
+    /// permission itself when the tap is created. With one, any "refused"
+    /// removes it.
+    fn permitted(self, tap: bool) -> bool {
+        if tap {
+            self.ax && self.post
+        } else {
+            self.ax || self.post
+        }
+    }
+}
+
+/// Tinydial has the Accessibility permission, as far as macOS tells.
 pub fn trusted() -> bool {
-    CGPreflightPostEventAccess()
+    Reads::now().permitted(false)
 }
 
 /// The running macOS's major version (27 for 27.2).
@@ -82,6 +111,8 @@ unsafe impl Sync for RunLoop {}
 
 struct Control {
     enabled: bool,
+    /// Woken since the last check: check now.
+    poked: bool,
 }
 
 struct Shared {
@@ -103,6 +134,7 @@ impl Shared {
 
     /// Wakes the tap's thread: it checks the permission and the switch now.
     fn poke(&self) {
+        self.control().poked = true;
         self.wake.notify_all();
         if let Some(run_loop) = self.run_loop.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             run_loop.0.stop();
@@ -127,7 +159,7 @@ impl Tap {
         let shared = Arc::new(Shared {
             on_key: Box::new(on_key),
             on_blocked: Box::new(on_blocked),
-            control: Mutex::new(Control { enabled }),
+            control: Mutex::new(Control { enabled, poked: false }),
             wake: Condvar::new(),
             run_loop: Mutex::new(None),
             asked: AtomicBool::new(false),
@@ -192,6 +224,7 @@ fn run(shared: Arc<Shared>) {
     *shared.run_loop.lock().unwrap_or_else(PoisonError::into_inner) = Some(RunLoop(run_loop.clone()));
     let mut tap: Option<Installed> = None;
     let mut blocked: Option<bool> = None;
+    let mut last: Option<(Reads, Option<bool>)> = None;
     let report = |blocked: &mut Option<bool>, now: bool| {
         if *blocked != Some(now) {
             *blocked = Some(now);
@@ -209,18 +242,20 @@ fn run(shared: Arc<Shared>) {
                 report(&mut blocked, false);
                 control = shared.wake.wait(control).unwrap_or_else(PoisonError::into_inner);
             }
+            control.poked = false;
         }
-        let permitted = trusted();
-        if blocked == Some(permitted) || blocked.is_none() {
-            if permitted {
-                info!("media keys: Accessibility permission granted");
-            } else {
-                warn!("media keys: Accessibility permission missing, the keys stay with the system");
-            }
-        }
-        report(&mut blocked, !permitted);
+        let reads = Reads::now();
         let running = tap.as_ref().map(|installed| CGEvent::tap_is_enabled(&installed.port));
-        match next_move(permitted, running) {
+        if last != Some((reads, running)) {
+            last = Some((reads, running));
+            debug!(
+                "media keys: AXIsProcessTrusted {}, post events {}, listen events {}, tap {running:?}",
+                reads.ax, reads.post, reads.listen
+            );
+        }
+        let permitted = reads.permitted(tap.is_some());
+        let step = next_move(permitted, running);
+        match step {
             Move::Install => tap = Installed::new(&shared, &run_loop),
             Move::Remove => {
                 if let Some(installed) = tap.take() {
@@ -236,10 +271,33 @@ fn run(shared: Arc<Shared>) {
             }
             Move::Keep => {}
         }
+        // Switch on, a tap runs exactly when the permission is there: a tap
+        // WindowServer refused to create means it is missing.
+        let granted = tap.is_some();
+        if blocked != Some(!granted) {
+            if granted {
+                info!("media keys: Accessibility permission granted");
+            } else if step != Move::Remove {
+                warn!("media keys: Accessibility permission missing, the keys stay with the system");
+            }
+        }
+        report(&mut blocked, !granted);
         let every = next_check(tap.is_some(), shared.changed.swap(false, Ordering::SeqCst));
-        // SAFETY: a Core Foundation constant.
-        let mode = unsafe { kCFRunLoopDefaultMode };
-        CFRunLoop::run_in_mode(mode, every, false);
+        if tap.is_some() {
+            // The tap's events come through the run loop.
+            // SAFETY: a Core Foundation constant.
+            let mode = unsafe { kCFRunLoopDefaultMode };
+            CFRunLoop::run_in_mode(mode, every, false);
+        } else {
+            // A run loop without a source returns at once: the thread spun
+            // at 99 % of a core while the permission was missing
+            // (12/12/2026). Without a tap, it sleeps until woken.
+            let control = shared.control();
+            let _ = shared
+                .wake
+                .wait_timeout_while(control, Duration::from_secs_f64(every), |c| c.enabled && !c.poked)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 }
 
@@ -299,7 +357,8 @@ impl Installed {
             )
         };
         let Some(port) = port else {
-            warn!("media keys: the tap could not be created");
+            // Without the permission: logged by the thread when it changes.
+            debug!("media keys: the tap could not be created");
             return None;
         };
         let Some(source) = CFMachPort::new_run_loop_source(None, Some(&port), 0) else {
@@ -528,6 +587,19 @@ mod tests {
         assert!(RECHECK_AFTER < GUARD_EVERY);
         assert_eq!(next_check(true, false), GUARD_EVERY);
         assert_eq!(next_check(false, false), WAIT_EVERY);
+    }
+
+    #[test]
+    fn any_refusal_removes_the_tap_and_any_grant_tries_one() {
+        let reads = |ax, post| Reads { ax, post, listen: false };
+        // With a tap: both must still say granted.
+        assert!(reads(true, true).permitted(true));
+        assert!(!reads(true, false).permitted(true));
+        assert!(!reads(false, true).permitted(true));
+        // Without: one is enough to try, WindowServer decides.
+        assert!(reads(true, false).permitted(false));
+        assert!(reads(false, true).permitted(false));
+        assert!(!reads(false, false).permitted(false));
     }
 
     #[test]
