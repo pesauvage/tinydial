@@ -466,9 +466,9 @@ mod tests {
 ///   and writes the menu's window number and the icon's frame next to FILE
 ///   (extension `.out`), for `screencapture`; on Windows, a click opens it;
 /// - `locate`: writes the icon's frame there (Windows: in physical pixels of
-///   the virtual screen), and on macOS its image next to FILE (extension
-///   `.png`, the icon even hidden by a menu bar manager), without opening
-///   the menu;
+///   the virtual screen), and on macOS the menu's size (`size W H`) and the
+///   icon's image next to FILE (extension `.png`, the icon even hidden by a
+///   menu bar manager), without opening the menu;
 /// - `drift mute|shuffle|repeat` (macOS): switches that check line on screen
 ///   only, as the menu once did by itself (the next refresh sets it back).
 #[cfg(any(target_os = "macos", windows))]

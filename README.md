@@ -134,8 +134,8 @@ explanation appears in each request.
   again with **+**.
 
 If you denied a permission, the menu says so with an orange warning line,
-**Allow Tinydial to Control Spotify…**, **Allow Local Network Access…** or
-**Allow Tinydial to Use the Media Keys…**, which opens the right page of System
+**Allow Spotify Control…**, **Allow Local Network…** or **Allow Media Keys…**,
+which opens the right page of System
 Settings: **Privacy & Security → Automation** (turn on Spotify under Tinydial),
 **Privacy & Security → Local Network** (turn on Tinydial) or
 **Privacy & Security → Device Control and Data Access** (turn on Tinydial).
