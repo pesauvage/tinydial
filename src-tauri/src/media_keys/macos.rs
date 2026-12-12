@@ -7,10 +7,12 @@
 //! created, and nothing reaches Tinydial (G2, trial 1). The thread checks
 //! the permission every second while the tap runs, and at once when macOS
 //! says the list changed (distributed notification
-//! `com.apple.accessibility.api`): an active tap left running after the
-//! permission is removed can freeze the keyboard and the mouse of the whole
-//! Mac (Apple forums, thread 844416), so it goes as soon as the permission
-//! does. Without a tap (permission missing), every 5 s, to see it granted.
+//! `com.apple.accessibility.api`), then again [`RECHECK_AFTER`] later: the
+//! notification can come before TCC has the change. An active tap left
+//! running after the permission is removed can freeze the keyboard and the
+//! mouse of the whole Mac (Apple forums, thread 844416), so it goes as soon
+//! as the permission does. Without a tap (permission missing), every 5 s, to
+//! see it granted. Each check asks TCC ([`trusted`]).
 //!
 //! Core Audio's process objects (macOS 14.2+, no permission) tell whether
 //! Spotify, or another app, sends sound to this Mac's output ([`outputs`]).
@@ -30,7 +32,7 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventMask, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy,
-    CGEventType,
+    CGEventType, CGPreflightPostEventAccess,
 };
 use objc2_foundation::{NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSProcessInfo, NSString};
 use tracing::{debug, error, info, warn};
@@ -43,18 +45,26 @@ const AUX_CONTROL_BUTTONS: i16 = 8;
 const GUARD_EVERY: f64 = 1.0;
 /// Without the tap (permission missing): how often it is checked.
 const WAIT_EVERY: f64 = 5.0;
+/// After the list changed: when it is checked again. The notification came
+/// 16 ms before TCC had the change (12/12/2026, macOS 27.2).
+const RECHECK_AFTER: f64 = 0.5;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn AXIsProcessTrusted() -> u8;
     fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
     static kAXTrustedCheckOptionPrompt: *const c_void;
 }
 
-/// Tinydial has the Accessibility permission.
+/// Tinydial has the Accessibility permission, as TCC says at this moment.
+///
+/// Not `AXIsProcessTrusted`: it keeps its answer and asks TCC again only
+/// when the list's notification comes, which can be before TCC has the
+/// change. After a removal it kept saying "granted", and the tap stayed
+/// (12/12/2026). Posting events, which an active tap needs and which
+/// WindowServer checked when the permission went, follows the same list and
+/// asks TCC at every call (2 to 5 ms).
 pub fn trusted() -> bool {
-    // SAFETY: no arguments; asks TCC.
-    unsafe { AXIsProcessTrusted() != 0 }
+    CGPreflightPostEventAccess()
 }
 
 /// The running macOS's major version (27 for 27.2).
@@ -82,6 +92,8 @@ struct Shared {
     run_loop: Mutex<Option<RunLoop>>,
     /// macOS's prompt was shown in this launch.
     asked: AtomicBool,
+    /// The list changed: check again [`RECHECK_AFTER`] later.
+    changed: AtomicBool,
 }
 
 impl Shared {
@@ -119,6 +131,7 @@ impl Tap {
             wake: Condvar::new(),
             run_loop: Mutex::new(None),
             asked: AtomicBool::new(false),
+            changed: AtomicBool::new(false),
         });
         let thread = Arc::clone(&shared);
         if let Err(e) = std::thread::Builder::new().name("tinydial-media-keys".into()).spawn(move || run(thread)) {
@@ -155,10 +168,11 @@ impl Tap {
 }
 
 /// macOS posts `com.apple.accessibility.api` when the Accessibility list
-/// changes: check at once rather than at the next second.
+/// changes: check at once rather than at the next second, and again soon.
 fn observe_permission(shared: Arc<Shared>) {
     let block = RcBlock::new(move |_: NonNull<NSNotification>| {
         debug!("Accessibility list changed");
+        shared.changed.store(true, Ordering::SeqCst);
         shared.poke();
     });
     let center = NSDistributedNotificationCenter::defaultCenter();
@@ -222,7 +236,7 @@ fn run(shared: Arc<Shared>) {
             }
             Move::Keep => {}
         }
-        let every = if tap.is_some() { GUARD_EVERY } else { WAIT_EVERY };
+        let every = next_check(tap.is_some(), shared.changed.swap(false, Ordering::SeqCst));
         // SAFETY: a Core Foundation constant.
         let mode = unsafe { kCFRunLoopDefaultMode };
         CFRunLoop::run_in_mode(mode, every, false);
@@ -241,6 +255,16 @@ enum Move {
     /// permission is still there.
     Enable,
     Keep,
+}
+
+/// In how many seconds the thread checks the permission again, unless woken.
+/// `changed`: the list's notification came since the last check.
+fn next_check(tap: bool, changed: bool) -> f64 {
+    match (changed, tap) {
+        (true, _) => RECHECK_AFTER,
+        (false, true) => GUARD_EVERY,
+        (false, false) => WAIT_EVERY,
+    }
 }
 
 /// `tap`: none installed, or whether the installed one is enabled.
@@ -494,6 +518,23 @@ mod tests {
     #[test]
     fn a_tap_disabled_by_the_system_is_enabled_again_while_permitted() {
         assert_eq!(next_move(true, Some(false)), Move::Enable);
+    }
+
+    #[test]
+    fn a_list_change_is_checked_again_soon() {
+        // The notification can come before TCC has the change.
+        assert_eq!(next_check(true, true), RECHECK_AFTER);
+        assert_eq!(next_check(false, true), RECHECK_AFTER);
+        assert!(RECHECK_AFTER < GUARD_EVERY);
+        assert_eq!(next_check(true, false), GUARD_EVERY);
+        assert_eq!(next_check(false, false), WAIT_EVERY);
+    }
+
+    #[test]
+    fn reads_the_permission() {
+        // Whatever this process may do, the read works and gives the same
+        // answer twice in a row.
+        assert_eq!(trusted(), trusted());
     }
 
     #[test]
