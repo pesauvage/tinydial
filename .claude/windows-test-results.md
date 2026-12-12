@@ -56,7 +56,9 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
 - Place et taille (100 / 125 / 150 %), écran du curseur : ✅ à 100 % : 280 × 48 px,
   centrée (x = 820..1100), le bas 12 px au-dessus de la zone de travail. La bulle
   Titre fait 280 × 60 px. Elle suit le curseur sur le second écran (`shown at
-  (2716, 956)`) ✅. 125 et 150 % : à faire.
+  (2716, 956)`) ✅. 125 et 150 % (12/12) : ✅ `scale 1.25` puis `scale 1.5` ;
+  bulle d'environ 350 × 60 puis 420 × 72 px, centrée, le bas 15 puis 18 px au-dessus
+  de la zone de travail, texte et icône nets (`scale125.png`, `scale150.png`).
 - Rendu clair, sombre, accent, contraste élevé : ✅ fond sombre 44/44/44 à 97 %,
   fond clair 249 à 96 % (mesurés sur noir et sur blanc). Filets justes (sombre :
   35 % noir dehors, 7 % blanc dedans ; clair : 6 % noir). Barre dans les nuances
@@ -152,6 +154,11 @@ la place de ffmpeg. Le détail est dans `C-PC-REPORT.md` (non commité).
   `tray-dark.png`). Windows l'a d'abord rangée dans le menu caché ; le réglage
   « Other system tray icons » ne l'en a pas sortie, l'utilisateur l'a glissée sur la
   barre.
+  ❌ puis corrigé : au changement d'échelle, l'icône gardait la taille de l'échelle
+  précédente (125 % : 16 px au lieu de 20 ; 150 % : 20 px étirés en 24, un peu flous).
+  Le message de Windows arrive avant que la barre des tâches change d'échelle. Le tray
+  relit l'échelle 0,7 s et 2,5 s après (commit 4c6cfb6) : 150 % → 24 px au lancement,
+  100 % → 16 px, 125 % → 20 px ✅.
   États simulés (`--tray-remote`, 12/12, sombre, 32 × 32 capturés) : volume 0, 3, 45,
   100 et sans volume justes ; erreur avec bulles actives : pas de triangle ; erreur
   avec bulles coupées : triangle orange ; bulles rallumées : icône normale ✅.
@@ -222,6 +229,7 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
 (`shown at (2716, 956)` sur le second écran).
 
 ## Corrections (commits)
+- 4c6cfb6 : le tray relit l'échelle de la barre des tâches après un changement d'affichage.
 - 7b4960e : répétition du volume plafonnée à la cadence du Mac, calée sur l'heure
   prévue.
 
