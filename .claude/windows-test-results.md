@@ -260,6 +260,15 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
   Spotify) et ignore l'écriture ❌. Décision : « Lecture aléatoire » grisée quand la
   cible est le Spotify du PC (commit 9d0c696, testé en unitaire ; pas vu en vrai, la
   télé gardait la cible). L'API Spotify pourra le faire.
+- Icône, nouvelle règle du triangle (`--tray-remote`, 32 × 32) : aucun lecteur, bulle
+  activée ou coupée : triangle ; Sonos injoignable : triangle ; lecteur pilotable,
+  bulle activée ou coupée : pas de triangle ; action ratée bulle coupée : triangle ;
+  bulle activée : pas de triangle ; son coupé : image 0 % ✅. L'icône de Windows
+  n'est pas fixe : elle suit `icon_choice` depuis D2.
+- Coches : Mute, Shuffle et Repeat cochés, alignés sur les icônes
+  (`menu-g1-checks.png`) ✅. Sous Windows, les coches sont remises à l'état connu à
+  chaque mise à jour et après chaque clic (la ligne cochée par Windows au clic attend
+  la réponse du lecteur) ; `drift` reste un outil macOS.
 - ❌ (commun aux deux systèmes) : l'Arc Ultra sur l'entrée TV se dit `PLAYING` même
   télé en pause, puis éteinte : la règle 1 la garde comme cible, et le Spotify de
   l'ordinateur en lecture ne l'est jamais.
@@ -270,7 +279,9 @@ soient la souris et la fenêtre active. Tinydial, lui, suit l'écran de la souri
 - 12/12 : « Lecture aléatoire » grisée pour le Spotify du PC (SMTC ne la gère pas).
 - 12/12 : un groupe sur l'entrée TV ou ligne ne compte « en lecture » que si rien
   d'autre ne joue : le Spotify de l'ordinateur en lecture passe devant (à porter dans
-  la règle 1 du §1, commun aux deux systèmes ; non codé ici).
+  la règle 1 du §1, commun aux deux systèmes ; non codé ici). Seul un Spotify qui
+  sort par l'ordinateur est concerné : en Spotify Connect, la Sonos qui le joue a
+  Spotify pour source et reste « en lecture » (règle 1 inchangée).
 - 12/12 : essais allégés. Non testés, risque jugé faible : contraste élevé,
   variantes de l'essai acrylique (clic traversant, mode clair, transparence
   coupée), verrouillage seul (Win+L ; veille et réveil vus), mesures fines de
