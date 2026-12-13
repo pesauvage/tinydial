@@ -27,7 +27,7 @@
 mod mixer;
 mod smtc;
 
-pub use smtc::watch_sessions;
+pub use smtc::{watch_sessions, SessionEvent};
 
 use std::fmt;
 use std::sync::{Mutex, PoisonError};

@@ -319,6 +319,8 @@ pub trait SonosBackend: Send + 'static {
     fn groups(&self) -> Vec<Group>;
     fn transport_state(&mut self, group: &Group) -> Result<sonos::TransportState, SonosError>;
     fn source(&mut self, group: &Group) -> Result<Source, SonosError>;
+    /// Whether sound comes in on the coordinator's TV input (C9).
+    fn tv_has_sound(&mut self, group: &Group) -> Result<bool, SonosError>;
     fn track(&mut self, group: &Group) -> Result<Option<Track>, SonosError>;
     fn group_volume(&mut self, group: &Group) -> Result<u8, SonosError>;
     fn snapshot_group_volume(&mut self, group: &Group) -> Result<(), SonosError>;
@@ -541,13 +543,19 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
                 };
                 let playing = state.is_playing();
                 // Rules 5 and 7 look at the source of groups not playing; rule
-                // 1 at that of playing groups only when the app may play.
-                let source = if playing && !app_running { None } else { sonos.source(&group).ok() };
+                // 1 at that of playing groups: an input gives way to the
+                // playing app, and the TV input without sound never plays
+                // (C9: the Arc stays PLAYING with the TV off; ~15 ms more).
+                let source = sonos.source(&group).ok();
+                let silent = playing
+                    && matches!(source, Some(Source::Tv))
+                    && sonos.tv_has_sound(&group).is_ok_and(|sound| !sound);
                 parts.push(match &source {
+                    Some(source) if silent => format!("{name} {state:?} ({source:?}, no sound)"),
                     Some(source) => format!("{name} {state:?} ({source:?})"),
                     None => format!("{name} {state:?}"),
                 });
-                let source = source.as_ref().map(group_source);
+                let source = source.as_ref().map(|s| if silent { GroupSource::SilentInput } else { group_source(s) });
                 if !playing && matches!(source, Some(GroupSource::SpotifyConnect(_))) {
                     connect.push((snapshot.players.sonos.len(), group.clone()));
                 }
@@ -565,7 +573,7 @@ impl<S: SpotifyBackend, N: SonosBackend> PlayerExecutor<S, N> {
             .players
             .sonos
             .iter()
-            .any(|g| g.state.is_playing() && g.source != Some(GroupSource::Input));
+            .any(|g| g.state.is_playing() && !matches!(g.source, Some(GroupSource::Input | GroupSource::SilentInput)));
         let mut app_paused = false;
         snapshot.players.local_spotify = if !app_running {
             parts.push("Spotify not running".into());
@@ -1116,6 +1124,8 @@ mod tests {
         position: Option<Duration>,
         muted: bool,
         mode: PlayMode,
+        /// The TV input's sound (C9).
+        tv_sound: bool,
     }
 
     #[derive(Default)]
@@ -1179,6 +1189,9 @@ mod tests {
         }
         fn source(&mut self, group: &Group) -> Result<Source, SonosError> {
             Ok(self.get(group, "source")?.source.clone())
+        }
+        fn tv_has_sound(&mut self, group: &Group) -> Result<bool, SonosError> {
+            Ok(self.get(group, "tv_has_sound")?.tv_sound)
         }
         fn track(&mut self, group: &Group) -> Result<Option<Track>, SonosError> {
             Ok(self.get(group, "track")?.track.clone())
@@ -1254,6 +1267,7 @@ mod tests {
             position: Some(Duration::from_secs(10)),
             muted: false,
             mode: PlayMode { shuffle: false, repeat: sonos::Repeat::Off },
+            tv_sound: true,
         }
     }
 
@@ -1349,14 +1363,52 @@ mod tests {
         assert_eq!(s.players.local_spotify, LocalSpotify::Running { playing: false, track: None });
     }
 
+    /// The source of a playing group is read even without the app: on the
+    /// TV input, its sound decides whether it plays (C9).
     #[test]
-    fn snapshot_skips_the_source_of_a_playing_group_without_the_app() {
+    fn snapshot_reads_the_source_of_a_playing_group_without_the_app() {
         let mut h = Harness::new(FakeSpotify::default(), Some(arc_playing()));
         h.executor.topology_at = Some(Instant::now());
         let s = only_snapshot(h.run(Command::Snapshot(SnapshotPurpose::Action)));
-        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC"]);
-        assert_eq!(s.players.sonos[0].source, None);
+        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC", "sonos source RINCON_ARC"]);
+        assert_eq!(s.players.sonos[0].source, Some(GroupSource::Media));
         assert_eq!(s.players.local_spotify, LocalSpotify::NotRunning);
+    }
+
+    /// The Arc stays PLAYING on its TV input with the TV off: without sound
+    /// it never plays for rule 1 (decision of 13/12/2026, C9), and the paused
+    /// app is the target; with sound, it plays as before.
+    #[test]
+    fn snapshot_reads_the_sound_of_a_playing_tv_input() {
+        use crate::control::target::Rule;
+        for sound in [false, true] {
+            let mut tv = group(ARC, &["Arc Ultra"], Ts::Playing, Source::Tv);
+            tv.tv_sound = sound;
+            let sonos = FakeSonos { groups: vec![tv], ..FakeSonos::default() };
+            let spotify = FakeSpotify { running: true, playing: false, ..FakeSpotify::default() };
+            let mut h = Harness::new(spotify, Some(sonos));
+            h.executor.topology_at = Some(Instant::now());
+            let s = only_snapshot(h.run(Command::Snapshot(SnapshotPurpose::Action)));
+            assert_eq!(
+                h.calls(),
+                ["sonos transport_state RINCON_ARC", "sonos source RINCON_ARC", "sonos tv_has_sound RINCON_ARC", "spotify playing"]
+            );
+            let chosen = crate::control::target::select(&s.players, None).unwrap();
+            if sound {
+                assert_eq!(s.players.sonos[0].source, Some(GroupSource::Input));
+                assert_eq!((chosen.target, chosen.rule), (arc(), Rule::SonosPlaying));
+            } else {
+                assert_eq!(s.players.sonos[0].source, Some(GroupSource::SilentInput));
+                assert!(s.summary.contains("(Tv, no sound)"), "{}", s.summary);
+                assert_eq!((chosen.target, chosen.rule), (Target::LocalSpotify, Rule::LocalSpotifyRunning));
+            }
+        }
+        // The line-in input has no such reading.
+        let sonos = FakeSonos { groups: vec![group(ARC, &["Arc Ultra"], Ts::Playing, Source::LineIn)], ..FakeSonos::default() };
+        let mut h = Harness::new(FakeSpotify::default(), Some(sonos));
+        h.executor.topology_at = Some(Instant::now());
+        h.run(Command::Snapshot(SnapshotPurpose::Action));
+        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC", "sonos source RINCON_ARC"]);
     }
 
     #[test]
@@ -1364,12 +1416,19 @@ mod tests {
         use crate::control::target::Rule;
         // The Arc stays PLAYING on the TV input, TV off (decision of 12/12/2026).
         for input in [Source::Tv, Source::LineIn] {
+            let tv = input == Source::Tv;
             let sonos = FakeSonos { groups: vec![group(ARC, &["Arc Ultra"], Ts::Playing, input)], ..FakeSonos::default() };
             let spotify = FakeSpotify { running: true, playing: true, ..FakeSpotify::default() };
             let mut h = Harness::new(spotify, Some(sonos));
             h.executor.topology_at = Some(Instant::now());
             let s = only_snapshot(h.run(Command::Snapshot(SnapshotPurpose::Action)));
-            assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC", "sonos source RINCON_ARC", "spotify playing"]);
+            let sound = if tv { vec!["sonos tv_has_sound RINCON_ARC"] } else { vec![] };
+            let expected: Vec<&str> = ["sonos transport_state RINCON_ARC", "sonos source RINCON_ARC"]
+                .into_iter()
+                .chain(sound)
+                .chain(["spotify playing"])
+                .collect();
+            assert_eq!(h.calls(), expected);
             assert_eq!(s.players.sonos[0].source, Some(GroupSource::Input));
             assert_eq!(s.players.local_spotify, LocalSpotify::Running { playing: true, track: None });
             let chosen = crate::control::target::select(&s.players, Some(&arc())).unwrap();
@@ -1523,7 +1582,7 @@ mod tests {
         h.executor.topology_at = Some(Instant::now() - TOPOLOGY_MAX_AGE - Duration::from_secs(1));
         let s = only_snapshot(h.run(Command::Snapshot(SnapshotPurpose::Action)));
         assert!(s.topology_due);
-        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC"], "no refresh before the action");
+        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC", "sonos source RINCON_ARC"], "no refresh before the action");
         assert_eq!(h.run(Command::RefreshTopology), [discovered(Ok(1), false)]);
         assert_eq!(h.calls(), ["sonos discover"]);
         let s = only_snapshot(h.run(Command::Snapshot(SnapshotPurpose::Action)));
@@ -1630,10 +1689,10 @@ mod tests {
         assert_eq!(outcomes[0], discovered(Ok(1), false));
         let Outcome::Snapshot(_, s) = &outcomes[1] else { panic!("{outcomes:?}") };
         assert_eq!(sonos_states(s), [TransportState::Playing]);
-        assert_eq!(h.calls(), ["sonos discover", "sonos transport_state RINCON_ARC"]);
+        assert_eq!(h.calls(), ["sonos discover", "sonos transport_state RINCON_ARC", "sonos source RINCON_ARC"]);
         // And it is not run again.
         h.run(Command::Snapshot(SnapshotPurpose::Action));
-        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC"]);
+        assert_eq!(h.calls(), ["sonos transport_state RINCON_ARC", "sonos source RINCON_ARC"]);
     }
 
     #[test]

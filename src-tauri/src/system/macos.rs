@@ -4,7 +4,10 @@
 //! changes (the primary IPv4 service and the interfaces' addresses).
 //! `NSWorkspace` also tells when an app launches or terminates: Spotify's
 //! (`com.spotify.client`) become [`SystemEvent::SpotifyStarted`] and
-//! [`SystemEvent::SpotifyQuit`] (C8). Nothing is launched.
+//! [`SystemEvent::SpotifyQuit`] (C8). Nothing is launched. Spotify posts the
+//! distributed `com.spotify.client.PlaybackStateChanged` notification, with
+//! its « Player State » (Playing, Paused, Stopped): a change of that state is
+//! [`SystemEvent::SpotifyPlaybackChanged`] (C9), not each new track.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -71,11 +74,18 @@ pub fn watch(on_event: Box<dyn Fn(SystemEvent)>) {
         observe(&workspace, NSWorkspaceSessionDidResignActiveNotification, SystemEvent::Lock);
         observe(&workspace, NSWorkspaceSessionDidBecomeActiveNotification, SystemEvent::Unlock);
     }
+    // Spotify's last « Player State » (below): forgotten when it quits, so
+    // that playing again after a relaunch counts as a change.
+    let last_state = Rc::new(std::cell::RefCell::new(None::<String>));
     // Spotify launched or quit: only its notifications count.
     let observe_spotify = |name: &NSString, event: SystemEvent| {
         let handler = Rc::clone(&handler);
+        let last_state = Rc::clone(&last_state);
         let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
             if is_spotify(unsafe { notification.as_ref() }) {
+                if event == SystemEvent::SpotifyQuit {
+                    last_state.borrow_mut().take();
+                }
                 handler(event);
             }
         });
@@ -89,6 +99,19 @@ pub fn watch(on_event: Box<dyn Fn(SystemEvent)>) {
     let distributed: Retained<NSDistributedNotificationCenter> = NSDistributedNotificationCenter::defaultCenter();
     observe(&distributed, &NSString::from_str("com.apple.screenIsLocked"), SystemEvent::Lock);
     observe(&distributed, &NSString::from_str("com.apple.screenIsUnlocked"), SystemEvent::Unlock);
+    let playback_handler = Rc::clone(&handler);
+    let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
+        let state = player_state(unsafe { notification.as_ref() });
+        let changed = last_state.borrow().as_deref() != Some(state.as_str());
+        if changed {
+            debug!("spotify app: player state {state}");
+            *last_state.borrow_mut() = Some(state);
+            playback_handler(SystemEvent::SpotifyPlaybackChanged);
+        }
+    });
+    let name = NSString::from_str("com.spotify.client.PlaybackStateChanged");
+    let token = unsafe { distributed.addObserverForName_object_queue_usingBlock(Some(&name), None, None, &block) };
+    std::mem::forget(token);
     watch_network(handler);
 }
 
@@ -99,6 +122,15 @@ fn is_spotify(notification: &NSNotification) -> bool {
     let Some(app) = info.objectForKey(unsafe { NSWorkspaceApplicationKey }) else { return false };
     let Ok(app) = app.downcast::<NSRunningApplication>() else { return false };
     app.bundleIdentifier().is_some_and(|id| id.to_string() == crate::spotify_mac::SPOTIFY_BUNDLE_ID)
+}
+
+/// The « Player State » of Spotify's `PlaybackStateChanged` notification.
+fn player_state(notification: &NSNotification) -> String {
+    notification
+        .userInfo()
+        .and_then(|info| info.objectForKey(&NSString::from_str("Player State")))
+        .and_then(|state| state.downcast::<NSString>().ok())
+        .map_or_else(|| "unknown".to_owned(), |state| state.to_string())
 }
 
 extern "C" fn network_changed(_store: *const c_void, _keys: *const c_void, info: *mut c_void) {

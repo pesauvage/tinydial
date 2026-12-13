@@ -1,8 +1,8 @@
 //! System events the player reacts to: sleep and wake, session lock, network
 //! changes (SPEC §4 *Sonos*: the discovery runs again on wake and after a
 //! network change; SPEC §6: no polling while asleep or locked), and the
-//! Spotify app starting or quitting (C8: the tray at once, not at the next
-//! poll).
+//! Spotify app starting or quitting (C8) and its playback starting or
+//! stopping (C9): the tray at once, not at the next poll.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -30,6 +30,9 @@ pub enum SystemEvent {
     SpotifyStarted,
     /// The Spotify app quit.
     SpotifyQuit,
+    /// The Spotify app started or stopped playing (C9), whoever asked: the
+    /// target may change (SPEC §1, rule of the player playing).
+    SpotifyPlaybackChanged,
 }
 
 /// Calls `on_event` for each system event, on the main thread, for the

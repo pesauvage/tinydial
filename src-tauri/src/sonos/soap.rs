@@ -17,6 +17,8 @@ pub enum Service {
     RenderingControl,
     GroupRenderingControl,
     ZoneGroupTopology,
+    /// The speaker itself (`GetZoneInfo`: the TV input's sound, C9).
+    DeviceProperties,
 }
 
 impl Service {
@@ -26,6 +28,7 @@ impl Service {
             Self::RenderingControl => "RenderingControl",
             Self::GroupRenderingControl => "GroupRenderingControl",
             Self::ZoneGroupTopology => "ZoneGroupTopology",
+            Self::DeviceProperties => "DeviceProperties",
         }
     }
 
@@ -35,6 +38,7 @@ impl Service {
             Self::RenderingControl => "/MediaRenderer/RenderingControl/Control",
             Self::GroupRenderingControl => "/MediaRenderer/GroupRenderingControl/Control",
             Self::ZoneGroupTopology => "/ZoneGroupTopology/Control",
+            Self::DeviceProperties => "/DeviceProperties/Control",
         }
     }
 
@@ -44,7 +48,7 @@ impl Service {
 
     /// Every action of the media renderer services takes `InstanceID` first.
     fn takes_instance_id(self) -> bool {
-        self != Self::ZoneGroupTopology
+        !matches!(self, Self::ZoneGroupTopology | Self::DeviceProperties)
     }
 }
 
@@ -241,6 +245,9 @@ mod tests {
         ));
         let topology = envelope(Service::ZoneGroupTopology, "GetZoneGroupState", &[]);
         assert!(topology.contains("<u:GetZoneGroupState xmlns:u=\"urn:schemas-upnp-org:service:ZoneGroupTopology:1\"></u:GetZoneGroupState>"));
+        let zone = envelope(Service::DeviceProperties, "GetZoneInfo", &[]);
+        assert!(zone.contains("<u:GetZoneInfo xmlns:u=\"urn:schemas-upnp-org:service:DeviceProperties:1\"></u:GetZoneInfo>"));
+        assert_eq!(Service::DeviceProperties.path(), "/DeviceProperties/Control");
         let escaped = envelope(Service::RenderingControl, "X", &[("A", "<&>")]);
         assert!(escaped.contains("<A>&lt;&amp;&gt;</A>"));
         assert_eq!(

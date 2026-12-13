@@ -134,6 +134,9 @@ pub enum GroupSource {
     /// The TV or line-in input: not a source for rule 7, Play cannot resume
     /// it (SPEC §1).
     Input,
+    /// The TV input with no sound coming in (`HTAudioIn`, C9): the TV is
+    /// off. Never playing for rule 1, whatever the group's state.
+    SilentInput,
     /// A Spotify Connect session (`x-sonos-vli:…,spotify:…`), with its
     /// current track when it was read (rules 4 and 5).
     SpotifyConnect(Option<TrackKey>),
@@ -164,10 +167,16 @@ pub struct SonosGroup {
 impl SonosGroup {
     /// Rule 1: playing, unless on the TV or line-in input while the local
     /// app plays (decision of 12/12/2026: the Arc stays `PLAYING` on the TV
-    /// input with the TV off). A source that was not read does not count as
-    /// an input.
+    /// input with the TV off), or on the TV input with no sound coming in
+    /// (decision of 13/12/2026, C9). A source that was not read does not
+    /// count as an input.
     fn counts_as_playing(&self, app_playing: bool) -> bool {
-        self.state.is_playing() && !(app_playing && self.source == Some(GroupSource::Input))
+        self.state.is_playing()
+            && match self.source {
+                Some(GroupSource::SilentInput) => false,
+                Some(GroupSource::Input) => !app_playing,
+                _ => true,
+            }
     }
 
     /// Rule 7: paused or stopped, with something Play can resume.
@@ -227,13 +236,16 @@ pub struct Players {
 }
 
 impl Players {
-    /// Rule 4: the last target is still there to receive commands.
+    /// Rule 4: the last target is still there to receive commands. Not a
+    /// group on the TV input without sound (C9): the TV is off, Play cannot
+    /// resume it, there is nothing to control.
     fn still_has(&self, target: &Target) -> bool {
         match target {
-            Target::Sonos(id) => self
-                .sonos
-                .iter()
-                .any(|g| &g.coordinator == id && g.state != TransportState::NotAnswering),
+            Target::Sonos(id) => self.sonos.iter().any(|g| {
+                &g.coordinator == id
+                    && g.state != TransportState::NotAnswering
+                    && g.source != Some(GroupSource::SilentInput)
+            }),
             Target::LocalSpotify => matches!(self.local_spotify, LocalSpotify::Running { .. }),
             Target::SpotifyApi(id) => self
                 .api_devices
@@ -584,6 +596,18 @@ mod tests {
         let unread = SonosGroup { source: None, ..tv(Playing) };
         let players = Players { sonos: vec![unread], local_spotify: PLAYING, ..Players::default() };
         assert_eq!(chosen(&players, None), (s("R_ARC"), Rule::SonosPlaying));
+        // The TV input without sound (TV off, C9): never playing, whatever
+        // the app does; the paused app is the target (rule 5), or nothing.
+        let silent = sonos_on("R_ARC", "Arc Ultra", Playing, GroupSource::SilentInput);
+        let players = Players { sonos: vec![silent.clone()], local_spotify: RUNNING, ..Players::default() };
+        assert_eq!(chosen(&players, None), (Target::LocalSpotify, Rule::LocalSpotifyRunning));
+        let players = Players { sonos: vec![silent.clone()], ..Players::default() };
+        assert_eq!(select(&players, None), None);
+        // … not even when it was the last target (rule 4): TV off, nothing
+        // to control.
+        assert_eq!(select(&players, Some(&s("R_ARC"))), None);
+        let players = Players { sonos: vec![silent.clone()], local_spotify: RUNNING, ..Players::default() };
+        assert_eq!(chosen(&players, Some(&s("R_ARC"))), (Target::LocalSpotify, Rule::LocalSpotifyRunning));
         // With API mode, a playing API device does not change rule 2.
         let players = Players {
             sonos: vec![tv(Playing)],

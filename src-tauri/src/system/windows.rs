@@ -27,7 +27,8 @@ use super::SystemEvent;
 
 /// Posted by the network callback.
 const WM_NETWORK_CHANGED: u32 = WM_APP + 1;
-/// Posted when Spotify's media session appears (`wparam` 1) or goes away (0).
+/// Posted when Spotify's media session appears (`wparam` 1), goes away (0),
+/// or starts or stops playing (2).
 const WM_SPOTIFY_CHANGED: u32 = WM_APP + 2;
 
 thread_local! {
@@ -57,7 +58,15 @@ pub fn watch(on_event: Box<dyn Fn(SystemEvent)>) {
     if registered.is_err() {
         warn!("cannot watch the network: NotifyUnicastIpAddressChange failed ({registered:?})");
     }
-    crate::spotify_win::watch_sessions(|running| post(WM_SPOTIFY_CHANGED, usize::from(running)));
+    crate::spotify_win::watch_sessions(|event| {
+        use crate::spotify_win::SessionEvent;
+        let code = match event {
+            SessionEvent::Quit => 0,
+            SessionEvent::Started => 1,
+            SessionEvent::PlaybackChanged => 2,
+        };
+        post(WM_SPOTIFY_CHANGED, code);
+    });
     debug!("watching sleep, wake, session lock, network changes and Spotify");
 }
 
@@ -115,7 +124,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
         WM_WTSSESSION_CHANGE => Some(Decoder::session),
         WM_NETWORK_CHANGED => Some(|_, _| Some(SystemEvent::NetworkChanged)),
         WM_SPOTIFY_CHANGED => {
-            Some(|_, running| Some(if running == 1 { SystemEvent::SpotifyStarted } else { SystemEvent::SpotifyQuit }))
+            Some(|_, code| {
+                Some(match code {
+                    0 => SystemEvent::SpotifyQuit,
+                    1 => SystemEvent::SpotifyStarted,
+                    _ => SystemEvent::SpotifyPlaybackChanged,
+                })
+            })
         }
         _ => None,
     };

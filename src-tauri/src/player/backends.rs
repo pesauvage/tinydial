@@ -45,6 +45,10 @@ impl SonosBackend for LazySonos {
         self.get()?.source(group)
     }
 
+    fn tv_has_sound(&mut self, group: &Group) -> Result<bool, SonosError> {
+        self.get()?.tv_has_sound(group)
+    }
+
     fn track(&mut self, group: &Group) -> Result<Option<Track>, SonosError> {
         self.get()?.track(group)
     }

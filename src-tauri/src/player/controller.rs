@@ -54,11 +54,19 @@ pub const POLL_IDLE: Duration = Duration::from_secs(5 * 60);
 /// A network change comes in bursts (interface down, up, address, router):
 /// the discovery waits this long after the last one.
 pub const NETWORK_SETTLE: Duration = Duration::from_secs(2);
+/// After Spotify's playback changed, a second read (C9).
+pub const SPOTIFY_SETTLE: Duration = Duration::from_secs(1);
+/// After Spotify started, the only read (C9): before, it gives no volume
+/// (Windows: no audio session in the mixer) or a wrong one (macOS: 0 for
+/// ~0.6 s), and the icon would flicker.
+pub const SPOTIFY_STARTUP: Duration = Duration::from_millis(1500);
 
 /// When to read the tray's state again, after a read (SPEC §6).
 pub fn poll_interval(view: &TrayView) -> Duration {
     match (&view.header, view.transport) {
-        (tray::Header::Target { .. }, Transport::Playing) => POLL_PLAYING,
+        // A group on the TV or line-in input plays as long as its source
+        // does: the TV turned off is seen within 15 s (C9).
+        (tray::Header::Target { .. }, Transport::Playing | Transport::NoControls) => POLL_PLAYING,
         (tray::Header::Target { .. }, _) => POLL_PAUSED,
         _ => POLL_IDLE,
     }
@@ -293,6 +301,16 @@ pub struct Controller<P> {
     locked: bool,
     /// A network change was seen: discovery when it settles.
     network_settle_at: Option<Instant>,
+    /// A second read after Spotify started or its playback changed (C9):
+    /// the first may come before Spotify is ready (Windows: no audio
+    /// session in the mixer yet, so no volume).
+    spotify_settle_at: Option<Instant>,
+    /// Spotify started and is not read yet: its playback changes wait for
+    /// the read at `spotify_settle_at`.
+    spotify_starting: bool,
+    /// The last read of the players, not an action, chose a target: the
+    /// tray keeps its view until the target's status is read.
+    refreshed_target: bool,
     automation_denied: bool,
     local_network_denied: bool,
     /// The last log line of a header snapshot, to log it again only when it
@@ -363,6 +381,9 @@ impl<P: Port> Controller<P> {
             sleeping: false,
             locked: false,
             network_settle_at: None,
+            spotify_settle_at: None,
+            spotify_starting: false,
+            refreshed_target: false,
             automation_denied: false,
             local_network_denied: false,
             players_logged: None,
@@ -412,7 +433,7 @@ impl<P: Port> Controller<P> {
         let volume = self.volume.as_ref().and_then(|v| v.machine.deadline());
         let watch = self.watch.as_ref().and_then(|w| w.due);
         let retry = self.discovery_retry.filter(|_| !self.sleeping).map(|(at, _)| at);
-        [volume, watch, retry, self.network_settle_at].into_iter().flatten().min()
+        [volume, watch, retry, self.network_settle_at, self.spotify_settle_at].into_iter().flatten().min()
     }
 
     /// The menu is opening: read what it shows now (SPEC §6). It opens with
@@ -542,12 +563,27 @@ impl<P: Port> Controller<P> {
             SystemEvent::NetworkChanged if self.sleeping => debug!("network changed while asleep: left to the wake"),
             SystemEvent::NetworkChanged => self.network_settle_at = Some(now + NETWORK_SETTLE),
             // The wake and the unlock read everything again.
-            SystemEvent::SpotifyStarted | SystemEvent::SpotifyQuit if self.sleeping || self.locked => {}
-            SystemEvent::SpotifyStarted | SystemEvent::SpotifyQuit => self.refresh_after_change(),
+            SystemEvent::SpotifyStarted | SystemEvent::SpotifyQuit | SystemEvent::SpotifyPlaybackChanged
+                if self.sleeping || self.locked => {}
+            SystemEvent::SpotifyQuit => {
+                self.spotify_starting = false;
+                self.spotify_settle_at = None;
+                self.refresh_after_change();
+            }
+            SystemEvent::SpotifyStarted => {
+                self.spotify_starting = true;
+                self.spotify_settle_at = Some(now + SPOTIFY_STARTUP);
+            }
+            SystemEvent::SpotifyPlaybackChanged if self.spotify_starting => {}
+            SystemEvent::SpotifyPlaybackChanged => {
+                self.refresh_after_change();
+                self.spotify_settle_at = Some(now + SPOTIFY_SETTLE);
+            }
         }
     }
 
-    /// The players changed (Spotify started or quit): read them now, or
+    /// The players changed (Spotify started, quit, started or stopped
+    /// playing): read them now, or
     /// again once the read in flight is done, as it may have started
     /// before the change.
     fn refresh_after_change(&mut self) {
@@ -601,6 +637,13 @@ impl<P: Port> Controller<P> {
             // One in flight already: its result schedules the next try.
             if !self.discovering {
                 self.discover();
+            }
+        }
+        if self.spotify_settle_at.is_some_and(|at| at <= now) {
+            self.spotify_settle_at = None;
+            self.spotify_starting = false;
+            if !self.sleeping && !self.locked {
+                self.refresh_after_change();
             }
         }
         if self.network_settle_at.is_some_and(|at| at <= now) {
@@ -919,6 +962,7 @@ impl<P: Port> Controller<P> {
                     Some(s) => Header::Target(s.target.clone()),
                     None => Header::NoTarget(no_target),
                 };
+                self.refreshed_target = selection.is_some();
                 // Read for a media key: its action comes next. The status of
                 // the same target is known already (polls): no read in front
                 // of the action's command.
@@ -939,6 +983,7 @@ impl<P: Port> Controller<P> {
                 }
             }
             SnapshotPurpose::Action => {
+                self.refreshed_target = false;
                 self.choosing = false;
                 self.key_read = false;
                 if std::mem::take(&mut self.refresh_again) {
@@ -1046,6 +1091,7 @@ impl<P: Port> Controller<P> {
 
     fn on_status(&mut self, target: Target, result: Result<Status, Failure>, took: u128) {
         self.status_pending = false;
+        self.refreshed_target = false;
         match result {
             Ok(status) => {
                 debug!(
@@ -1483,6 +1529,20 @@ impl<P: Port> Controller<P> {
             self.port.set_sonos(sonos);
         }
         let view = self.view();
+        // A new target whose volume is being read: the icon would show « no
+        // volume » for 50–150 ms, then the volume. Keep the shown view until
+        // the read is back (C9).
+        let reading_new_target = self.status_pending
+            && self.refreshed_target
+            && match (&view.header, self.view_shown.as_ref().map(|shown| &shown.header)) {
+                (tray::Header::Target { name, volume: None, .. }, Some(tray::Header::Target { name: shown, .. })) => {
+                    name != shown
+                }
+                _ => false,
+            };
+        if reading_new_target {
+            return;
+        }
         if self.view_shown.as_ref() != Some(&view) {
             if self.view_shown.as_ref().is_none_or(|shown| shown.header != view.header) {
                 debug!("tray header: {}", view.header_line());
@@ -2447,7 +2507,9 @@ mod tests {
             ..TrayView::default()
         };
         assert_eq!(poll_interval(&playing), Duration::from_secs(15));
-        for transport in [Transport::Paused, Transport::Unknown, Transport::NoControls] {
+        let input = TrayView { transport: Transport::NoControls, ..playing.clone() };
+        assert_eq!(poll_interval(&input), Duration::from_secs(15), "a TV input: the TV may go off (C9)");
+        for transport in [Transport::Paused, Transport::Unknown] {
             assert_eq!(poll_interval(&TrayView { transport, ..playing.clone() }), Duration::from_secs(60), "{transport:?}");
         }
         assert_eq!(poll_interval(&TrayView::default()), Duration::from_secs(300), "searching");
@@ -2549,14 +2611,59 @@ mod tests {
         t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 1010);
         t.done(arc_status(Transport::Playing, Some(45)), 1020);
         t.commands();
+        // Started: one read once Spotify is ready; its playback changes
+        // until then do not read (C9: the icon flickered).
         t.c.on_system(SystemEvent::SpotifyStarted, t.at(2000));
+        t.c.on_system(SystemEvent::SpotifyPlaybackChanged, t.at(2100));
+        assert!(t.commands().is_empty());
+        assert_eq!(t.c.deadline_except_poll(), Some(t.at(2000) + SPOTIFY_STARTUP));
+        t.tick(2000 + 1500);
         assert_eq!(t.commands(), [HEADER]);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 2510);
+        t.done(arc_status(Transport::Playing, Some(45)), 2520);
+        t.commands();
+        // C9: Spotify starts playing: the target may change at once, and
+        // a second read a second later (Windows: its volume comes late).
+        t.c.on_system(SystemEvent::SpotifyPlaybackChanged, t.at(3000));
+        assert_eq!(t.commands(), [HEADER]);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 3010);
+        t.done(arc_status(Transport::Playing, Some(45)), 3020);
+        t.commands();
+        assert_eq!(t.c.deadline_except_poll(), Some(t.at(3000) + SPOTIFY_SETTLE));
+        t.tick(4000);
+        assert_eq!(t.commands(), [HEADER]);
+        assert_eq!(t.c.deadline_except_poll(), None);
 
         // Asleep or locked: the wake and the unlock read everything.
         let mut t = started_playing();
         t.c.on_system(SystemEvent::Lock, t.at(1000));
         t.c.on_system(SystemEvent::SpotifyQuit, t.at(1500));
         assert!(t.commands().is_empty());
+    }
+
+    /// C9: a read of the players that changes the target keeps the tray's
+    /// view until the new target's volume is read: no « no volume » icon
+    /// in between.
+    #[test]
+    fn a_new_target_shows_with_its_volume() {
+        let mut t = started_playing();
+        let before = t.header();
+        t.c.on_system(SystemEvent::SpotifyQuit, t.at(1000));
+        assert_eq!(t.commands(), [HEADER]);
+        let app = LocalSpotify::Running { playing: true, track: None };
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Paused, app)), 1010);
+        assert_eq!(t.commands(), [Command::Status(Target::LocalSpotify)]);
+        assert_eq!(t.header(), before, "kept until the volume is read");
+        let status = Status { transport: Transport::Playing, volume: Some(30), ..Status::default() };
+        t.done(Outcome::Status(Target::LocalSpotify, Ok(status)), 1030);
+        assert_eq!(t.header(), "Spotify · 30\u{202F}%");
+        // A failed read shows the target without its volume.
+        t.c.on_system(SystemEvent::SpotifyQuit, t.at(2000));
+        t.commands();
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 2010);
+        assert_eq!(t.header(), "Spotify · 30\u{202F}%");
+        t.done(Outcome::Status(arc(), Err(Failure::new("Sonos injoignable", "test"))), 2030);
+        assert!(t.header().starts_with("Arc Ultra + One (Sonos)"), "{}", t.header());
     }
 
     /// A read in flight may have started before Spotify quit: once it is

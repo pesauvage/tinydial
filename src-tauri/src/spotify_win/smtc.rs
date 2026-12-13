@@ -2,7 +2,8 @@
 //! media flyout and the keyboard's media keys drive.
 
 use std::cell::RefCell;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tracing::debug;
@@ -11,6 +12,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
+use windows::Foundation::TypedEventHandler;
 use windows::Media::MediaPlaybackAutoRepeatMode as RepeatMode;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows_future::IAsyncOperation;
@@ -73,23 +75,93 @@ pub fn session() -> Result<Option<Session>, SpotifyError> {
     Ok(None)
 }
 
-/// Whether Spotify is among `sessions`.
-fn has_spotify(manager: &Manager) -> windows::core::Result<bool> {
+/// Spotify's session among the manager's, if any.
+fn spotify_session(manager: &Manager) -> windows::core::Result<Option<Session>> {
     let sessions = manager.GetSessions()?;
     for index in 0..sessions.Size()? {
-        if let Ok(id) = sessions.GetAt(index).and_then(|s| s.SourceAppUserModelId()) {
+        let Ok(session) = sessions.GetAt(index) else { continue };
+        if let Ok(id) = session.SourceAppUserModelId() {
             if is_spotify(&id.to_string_lossy()) {
-                return Ok(true);
+                return Ok(Some(session));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
-/// Calls `on_change(running)` when Spotify's media session appears or goes
-/// away (C8): Spotify started or quit. Windows' `SessionsChanged` event, no
+/// What [`watch_sessions`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// Spotify's media session appeared: Spotify started (C8).
+    Started,
+    /// It went away: Spotify quit (C8).
+    Quit,
+    /// Spotify started or stopped playing (C9): not each new track.
+    PlaybackChanged,
+}
+
+/// Whether `session` says it plays.
+fn is_playing(session: &Session) -> bool {
+    session
+        .GetPlaybackInfo()
+        .and_then(|info| info.PlaybackStatus())
+        .is_ok_and(|status| playback_from(status) == Playback::Playing)
+}
+
+/// What the watch keeps: Spotify's session while it is there, and its
+/// last playback state.
+struct Watched {
+    on_event: Box<dyn Fn(SessionEvent) + Send + Sync>,
+    session: Mutex<Option<Session>>,
+    playing: AtomicBool,
+}
+
+impl Watched {
+    /// The manager's sessions changed: Spotify's appeared or went away.
+    fn sessions_changed(self: &Arc<Self>, manager: &Manager) -> windows::core::Result<()> {
+        let found = spotify_session(manager)?;
+        let mut current = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        match (current.is_some(), found) {
+            (false, Some(session)) => {
+                self.follow(&session);
+                *current = Some(session);
+                drop(current);
+                (self.on_event)(SessionEvent::Started);
+            }
+            (true, None) => {
+                *current = None;
+                drop(current);
+                (self.on_event)(SessionEvent::Quit);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Follows the playback state of Spotify's `session`.
+    fn follow(self: &Arc<Self>, session: &Session) {
+        self.playing.store(is_playing(session), Ordering::Relaxed);
+        let watched = Arc::downgrade(self);
+        let handler = TypedEventHandler::new(move |sender: windows::core::Ref<Session>, _| {
+            if let (Some(watched), Some(session)) = (watched.upgrade(), sender.as_ref()) {
+                let playing = is_playing(session);
+                if watched.playing.swap(playing, Ordering::Relaxed) != playing {
+                    (watched.on_event)(SessionEvent::PlaybackChanged);
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = session.PlaybackInfoChanged(&handler) {
+            tracing::warn!("cannot follow Spotify's playback: {e}");
+        }
+    }
+}
+
+/// Calls `on_event` when Spotify's media session appears or goes away
+/// (Spotify started or quit, C8), and when Spotify starts or stops playing
+/// (C9): Windows' `SessionsChanged` and `PlaybackInfoChanged` events, no
 /// polling, from a thread of its own that keeps the manager.
-pub fn watch_sessions(on_change: impl Fn(bool) + Send + Sync + 'static) {
+pub fn watch_sessions(on_event: impl Fn(SessionEvent) + Send + Sync + 'static) {
     let spawned = std::thread::Builder::new().name("spotify-sessions".into()).spawn(move || {
         ensure_com();
         let manager = match manager() {
@@ -99,22 +171,28 @@ pub fn watch_sessions(on_change: impl Fn(bool) + Send + Sync + 'static) {
                 return;
             }
         };
-        let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(has_spotify(&manager).unwrap_or(false)));
-        let handler = windows::Foundation::TypedEventHandler::new(move |sender: windows::core::Ref<Manager>, _| {
-            if let Some(manager) = sender.as_ref() {
-                let now = has_spotify(manager)?;
-                if running.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
-                    on_change(now);
-                }
+        let watched = Arc::new(Watched {
+            on_event: Box::new(on_event),
+            session: Mutex::new(None),
+            playing: AtomicBool::new(false),
+        });
+        if let Ok(Some(session)) = spotify_session(&manager) {
+            watched.follow(&session);
+            *watched.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
+        }
+        let on_sessions = watched.clone();
+        let handler = TypedEventHandler::new(move |sender: windows::core::Ref<Manager>, _| {
+            match sender.as_ref() {
+                Some(manager) => on_sessions.sessions_changed(manager),
+                None => Ok(()),
             }
-            Ok(())
         });
         if let Err(e) = manager.SessionsChanged(&handler) {
             tracing::warn!("cannot watch Spotify's media session: {e}");
             return;
         }
         debug!("spotify app: watching the media sessions");
-        // The manager and its handler live as long as the app.
+        // The manager, the session and their handlers live as long as the app.
         loop {
             std::thread::park();
         }

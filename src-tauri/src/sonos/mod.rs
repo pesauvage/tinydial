@@ -94,6 +94,14 @@ impl TransportState {
     }
 }
 
+/// `HTAudioIn` codes of a TV input without sound (C9). Not documented by
+/// Sonos: 0 and 21 (no input) and 22 (silence) were observed by users of
+/// the Sonos community (2016); 33554494 by the Arc Ultra of the user, on
+/// eARC, TV off (13/12/2026; 33554490 with the TV on and sound). Any other
+/// code counts as sound: an unknown code never takes the target from a TV
+/// that plays.
+pub const SILENT_TV_INPUT: [u32; 4] = [0, 21, 22, 33_554_494];
+
 /// What the group plays, from the `CurrentURI` of `GetMediaInfo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -563,6 +571,17 @@ impl Sonos {
         let action = "GetMediaInfo";
         let values = self.call(&group.coordinator, Service::AvTransport, action, &[])?;
         Ok(Source::from_uri(value(&values, "CurrentURI").unwrap_or_default()))
+    }
+
+    /// Whether sound comes in on the TV input of the group's coordinator
+    /// (`GetZoneInfo`, `HTAudioIn`; C9): the Arc stays `PLAYING` on its
+    /// TV input with the TV off.
+    pub fn tv_has_sound(&self, group: &Group) -> Result<bool, SonosError> {
+        let action = "GetZoneInfo";
+        let values = self.call(&group.coordinator, Service::DeviceProperties, action, &[])?;
+        let code = value(&values, "HTAudioIn").and_then(|v| v.trim().parse::<u32>().ok());
+        tracing::debug!("sonos {}: HTAudioIn {code:?}", group.coordinator.room);
+        Ok(code.is_none_or(|code| !SILENT_TV_INPUT.contains(&code)))
     }
 
     /// Current track (`GetPositionInfo`), `None` when the source gives no

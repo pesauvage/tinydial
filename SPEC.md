@@ -117,10 +117,21 @@ dans cet ordre :
    la cible (décision A de l'utilisateur, 12/12/2026, essais de C ; codée en D6, les deux
    systèmes). Une source illisible ne compte pas comme une entrée. Spotify Connect n'est
    pas concerné : une Sonos en Spotify Connect garde la règle 1. Pour cela, la source d'un
-   groupe en lecture est lue quand l'app Spotify est lancée (~12 ms par groupe), et l'état
+   groupe en lecture est lue (~12 ms par groupe ; depuis C9, même Spotify fermé), et l'état
    de l'app quand seuls des groupes sur une entrée jouent. Vérifié sur le PC (D6) : Arc
    Ultra `PLAYING` sur l'entrée TV, télé éteinte, Spotify du PC en lecture : Volume +
-   va à Spotify par la règle 2 (lecture des lecteurs en 17 ms) ;
+   va à Spotify par la règle 2 (lecture des lecteurs en 17 ms).
+   **Entrée TV sans son** (décision de l'utilisateur, 13/12/2026, C9) : un groupe sur
+   l'entrée TV dont la télé n'envoie pas de son ne compte jamais en lecture, même
+   Spotify en pause ou fermé, et n'est pas non plus gardé par la règle 4 (rien à
+   piloter). Mettre Spotify en pause ne fait donc plus passer la cible sur l'Arc télé
+   éteinte. Le son vient de `GetZoneInfo` (`HTAudioIn`, service DeviceProperties,
+   ~12 ms), lu pour un groupe en lecture sur l'entrée TV ; la source d'un groupe en
+   lecture est donc toujours lue. Codes non documentés par Sonos : « sans son » =
+   0 et 21 (pas d'entrée), 22 (silence), relevés par la communauté Sonos, et
+   33554494, relevé sur l'Arc Ultra de l'utilisateur télé éteinte (33554490 télé
+   allumée avec du son). Tout autre code compte comme du son : un code inconnu ne
+   prend jamais la cible à une télé qui joue. L'entrée ligne n'a pas cette lecture ;
 2. sinon, l'**app Spotify locale**, si elle est en lecture ;
 3. sinon (mode API), un **appareil Spotify en lecture** (`is_playing`, et non
    restreint) ;
@@ -1130,15 +1141,26 @@ change met le menu à jour d'après sa réponse.
   apparaît ou disparaît (la source que Tinydial lit pour Spotify ; aucun sondage).
   Une lecture en cours peut dater d'avant le changement : elle est refaite une fois
   finie. Rien pendant la veille ou le verrouillage (le réveil et le déverrouillage
-  relisent tout). Tinydial ne lance jamais Spotify. Le **début d'une lecture** dans
-  Spotify n'est pas signalé : il reste vu au polling ou à l'ouverture du menu.
+  relisent tout). Tinydial ne lance jamais Spotify. Au lancement, la lecture attend
+  1,5 s : avant, Spotify ne donne pas de volume (Windows : pas encore de session dans
+  le mélangeur) ou un faux (macOS : 0 pendant ~0,6 s), et l'icône clignotait.
+- **Quand Spotify commence ou arrête de jouer** (décision de l'utilisateur, 13/12/2026,
+  C9) : même relecture immédiate, puis une seconde 1 s après. macOS : notification
+  distribuée `com.spotify.client.PlaybackStateChanged` (son « Player State »), retenue
+  seulement quand l'état change ; Windows : événement `PlaybackInfoChanged` de la
+  session média de Spotify, retenu seulement quand « en lecture » change.
+- **Une nouvelle cible s'affiche avec son volume** (C9) : quand une relecture change de
+  cible, le menu et l'icône gardent l'ancienne jusqu'à ce que le volume de la nouvelle
+  soit lu (50 à 150 ms), au lieu de passer par « sans volume ». Une lecture ratée
+  montre la cible sans volume.
 - **À l'ouverture du menu** (`menuNeedsUpdate:` ; sous Windows, l'appui sur le bouton,
   le menu s'ouvrant au relâchement) : le menu attend la lecture, 200 ms au plus (75 à
   86 ms mesurés avec l'app Spotify sur le Mac), et s'ouvre à jour. Au-delà, il s'ouvre avec le dernier état connu et change quand la
   lecture revient (sans attente, il changeait ligne par ligne sous les yeux : cible,
   volume, titre, ce qui le faisait clignoter, vu par l'utilisateur en D2).
 - Polling adaptatif, compté depuis la dernière lecture ou action :
-  - **15 s** si la cible joue ;
+  - **15 s** si la cible joue (y compris un groupe sur l'entrée TV ou ligne : la télé
+    éteinte est vue en 15 s au plus, C9) ;
   - **60 s** en pause avec un appareil actif ;
   - **5 min** sans appareil ;
   - **suspendu** pendant la veille et le verrouillage de session (y compris le
@@ -1979,11 +2001,40 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
   - Mac (13/12/2026, version de dev, Sonos actives) : Spotify quitté → notification à
     15:51:18.843, icône et cible (Arc Ultra) à 18.940, **97 ms**, sans clic (vu par
     l'utilisateur). Spotify lancé → relecture aussitôt (« Spotify not playing ») ; le
-    titre lancé ensuite n'est vu qu'au clic (début de lecture non signalé, voir §6).
+    titre lancé ensuite n'est vu qu'au clic (début de lecture alors non signalé : C9).
   - PC (13/12/2026, version de dev, Sonos coupées dans une config temporaire) :
     Spotify quitté → `SpotifyQuit` puis triangle **2 ms** après l'événement, « tout de
     suite » pour l'utilisateur ; Spotify rouvert → `SpotifyStarted` à l'apparition de
     sa session média, triangle retiré, sans clic.
+- ✅ **C9. Début et fin de lecture de Spotify, vus tout de suite** (décision de
+  l'utilisateur, 13/12/2026 ; §6 *Rafraîchissement*, §1 règle 1), macOS et Windows.
+  *Terminé quand* lancer ou mettre en pause un titre dans Spotify met l'icône et la
+  cible à jour sans clic, sans clignoter, et que la pause, télé éteinte, laisse la
+  cible sur Spotify, sur le Mac et sur le PC.
+  - Code : `SystemEvent::SpotifyPlaybackChanged` (`system/macos.rs` : notification
+    distribuée ; `spotify_win/smtc.rs` : `PlaybackInfoChanged` suivi sur la session de
+    Spotify) ; contrôleur : seconde lecture (`SPOTIFY_SETTLE`, 1 s), lecture différée
+    au lancement (`SPOTIFY_STARTUP`, 1,5 s), vue du tray retenue pendant la lecture du
+    volume d'une nouvelle cible ; Sonos : `tv_has_sound` (`GetZoneInfo`),
+    `GroupSource::SilentInput` ; polling à 15 s pour un groupe sur une entrée.
+    431 tests sur le Mac ; `cargo xwin check` sans avertissement.
+  - Essai `HTAudioIn` sur l'Arc Ultra (13/12/2026) : télé éteinte 33554494 (deux
+    lectures), télé allumée avec du son 33554490 ; `GetTransportInfo` dit `PLAYING`
+    dans les deux cas.
+  - PC (13/12/2026, version de dev, Sonos actives) : premier essai, la lecture lancée
+    a bien changé la cible, mais le volume de Spotify n'était pas encore lisible
+    (« no audio session ») : icône sans volume, vu par l'utilisateur, d'où la seconde
+    lecture. Pause → la cible passait à l'Arc, télé éteinte (remarque de
+    l'utilisateur, d'où la règle `HTAudioIn`). Après : télé éteinte, cible Spotify à
+    45 % en lecture comme en pause ; télé allumée avec du son, Volume ± va à l'Arc
+    (règle 1) ; télé éteinte ensuite, retour sur Spotify à la lecture suivante, 14 s
+    plus tard, sans geste (vu par l'utilisateur).
+  - Mac (13/12/2026, version de dev) : Spotify ouvert → cible Spotify ; lecture et
+    pause → la cible reste Spotify ; quitté → la One en pause (l'Arc, télé éteinte,
+    n'est plus prise). L'icône clignotait (« sans volume », puis 0 %, puis le volume) :
+    corrigé par la lecture différée et la vue retenue. Ensuite, un seul changement par
+    geste, vu par l'utilisateur : ouverture → Spotify 38 % 1,7 s après le lancement ;
+    lecture et pause → rien ne change ; quitté → la One 12 % en 0,6 s.
 - ⏳ **C5. Journée d'usage réel** (reportée de B5) : une journée de pilotage au quotidien
   sur le PC Windows de l'utilisateur, problèmes notés et corrigés.
 
