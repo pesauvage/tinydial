@@ -2017,7 +2017,10 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     au lancement (`SPOTIFY_STARTUP`, 1,5 s), vue du tray retenue pendant la lecture du
     volume d'une nouvelle cible ; Sonos : `tv_has_sound` (`GetZoneInfo`),
     `GroupSource::SilentInput` ; polling à 15 s pour un groupe sur une entrée.
-    431 tests sur le Mac ; `cargo xwin check` sans avertissement.
+    431 tests sur le Mac ; `cargo xwin check` sans avertissement. CI (run
+    49130437559, 13/12/2026) : **410 tests Windows verts** ; installeur Windows construit
+    et signé une fois les secrets posés ; build macOS en échec à la signature (identité
+    introuvable, voir G3 *Clés*), corrigé ensuite dans la CI.
   - Essai `HTAudioIn` sur l'Arc Ultra (13/12/2026) : télé éteinte 33554494 (deux
     lectures), télé allumée avec du son 33554490 ; `GetTransportInfo` dit `PLAYING`
     dans les deux cas.
