@@ -2528,9 +2528,11 @@ les choix de l'utilisateur, notés ici avant le code.
     `APPLE_CERTIFICATE_PASSWORD` (`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` absent : clé
     sans mot de passe). Premier run avec eux (`spotify-quit`) : Windows signé ; macOS
     « failed to resolve signing identity », le bundler ne retenant que les identités
-    valides. La CI fait donc confiance au certificat pour la signature de code sur sa
-    machine (`security add-trusted-cert`), avec sa partie publique, dans le dépôt
-    (`src-tauri/macos/tinydial-codesign.crt`).
+    valides. Lui faire confiance sur la machine de la CI (`security add-trusted-cert`)
+    n'a pas suffi (run 49146803134) : avec `APPLE_CERTIFICATE`, le bundler de Tauri ne
+    retient que les certificats d'Apple (« Developer ID Application: »…). La CI importe
+    donc elle-même le `.p12` dans un trousseau temporaire, et le bundler signe par le
+    nom de l'identité (`APPLE_SIGNING_IDENTITY`), comme sur le Mac.
     Copie des clés hors du Mac faite le 12/12/2026 : iCloud Drive › `Tinydial-cles`
     (choix de l'utilisateur, copie en clair, identique à `~/.tauri/`).
   - Code : `updates.rs` (fil « updates » : planning en heure murale, relu toutes les
