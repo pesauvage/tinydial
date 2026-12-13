@@ -2661,6 +2661,12 @@ les choix de l'utilisateur, notés ici avant le code.
     fichiers, phrase du mode API (« will come in a later version ») et une limite
     connue « No Spotify API mode yet ». Pas de nouvelles conditions de Spotify à relire
     pour cette version (sans mode API).
+  - CI de la branche (run 49154829835, 13/12/2026) : verte, installeur 1.0.0 et sa `.sig`
+    (`version:1.0.0`), dmg 1.0.0, mais **sans `Tinydial.app.tar.gz`** ni sa `.sig` :
+    les cibles du bundle (`dmg`, `nsis`) n'incluaient pas `app`, seule cible macOS qui
+    produit l'archive de mise à jour (« no updater-enabled targets were built »). Le
+    job `release` aurait échoué faute d'archive. Corrigé par `tauri.macos.conf.json`
+    (cibles `app` et `dmg`, fusionné par Tauri sur macOS seulement).
   - Reste non vérifié : le premier lancement du dmg téléchargé (« Open Anyway »,
     `xattr`) sur un **Mac non géré** (aucun disponible ; le Mac de l'utilisateur est
     géré par MDM, §8), et l'avertissement SmartScreen d'un installeur téléchargé par un
