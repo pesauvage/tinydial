@@ -2520,7 +2520,14 @@ les choix de l'utilisateur, notés ici avant le code.
     passe) et certificat « Tinydial Code Signing » (valable jusqu'au 07/12/2046) créés
     dans `~/.tauri/` sur le Mac de l'utilisateur, à sa demande, par Claude dans un
     panneau Rex, sans afficher les clés privées. Certificat dans le trousseau de session.
-    À faire avant la première release : les quatre secrets GitHub (`G3-REPORT.md`).
+    Secrets GitHub posés le 13/12/2026 à la demande de l'utilisateur, lus dans
+    `~/.tauri/` sans être affichés : `TAURI_SIGNING_PRIVATE_KEY`, `APPLE_CERTIFICATE`,
+    `APPLE_CERTIFICATE_PASSWORD` (`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` absent : clé
+    sans mot de passe). Premier run avec eux (`spotify-quit`) : Windows signé ; macOS
+    « failed to resolve signing identity », le bundler ne retenant que les identités
+    valides. La CI fait donc confiance au certificat pour la signature de code sur sa
+    machine (`security add-trusted-cert`), avec sa partie publique, dans le dépôt
+    (`src-tauri/macos/tinydial-codesign.crt`).
     Copie des clés hors du Mac faite le 12/12/2026 : iCloud Drive › `Tinydial-cles`
     (choix de l'utilisateur, copie en clair, identique à `~/.tauri/`).
   - Code : `updates.rs` (fil « updates » : planning en heure murale, relu toutes les

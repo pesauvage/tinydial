@@ -63,6 +63,13 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      # The bundler only finds a valid signing identity: the self-signed
+      # certificate must be trusted for code signing on the runner. Its public
+      # part is in the repository; the private key stays in the secrets.
+      - name: Trust the signing certificate (macOS)
+        if: runner.os == 'macOS'
+        run: sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain src-tauri/macos/tinydial-codesign.crt
+
       # macOS: signed with the self-signed certificate, so that macOS keeps the
       # permissions from one version to the next (SPEC §8 *macOS*). The bundler
       # imports the .p12 into a temporary keychain.
