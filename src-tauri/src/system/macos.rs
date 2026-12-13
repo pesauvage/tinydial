@@ -2,6 +2,9 @@
 //! switches, the distributed `com.apple.screenIsLocked` notifications for the
 //! lock screen, and the System Configuration dynamic store for network
 //! changes (the primary IPv4 service and the interfaces' addresses).
+//! `NSWorkspace` also tells when an app launches or terminates: Spotify's
+//! (`com.spotify.client`) become [`SystemEvent::SpotifyStarted`] and
+//! [`SystemEvent::SpotifyQuit`] (C8). Nothing is launched.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -10,8 +13,10 @@ use std::rc::Rc;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
-    NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
+    NSRunningApplication, NSWorkspace, NSWorkspaceApplicationKey, NSWorkspaceDidLaunchApplicationNotification,
+    NSWorkspaceDidTerminateApplicationNotification, NSWorkspaceDidWakeNotification,
+    NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_foundation::{NSArray, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSString};
 use tracing::{debug, warn};
@@ -66,10 +71,34 @@ pub fn watch(on_event: Box<dyn Fn(SystemEvent)>) {
         observe(&workspace, NSWorkspaceSessionDidResignActiveNotification, SystemEvent::Lock);
         observe(&workspace, NSWorkspaceSessionDidBecomeActiveNotification, SystemEvent::Unlock);
     }
+    // Spotify launched or quit: only its notifications count.
+    let observe_spotify = |name: &NSString, event: SystemEvent| {
+        let handler = Rc::clone(&handler);
+        let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
+            if is_spotify(unsafe { notification.as_ref() }) {
+                handler(event);
+            }
+        });
+        let token = unsafe { workspace.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
+        std::mem::forget(token);
+    };
+    unsafe {
+        observe_spotify(NSWorkspaceDidLaunchApplicationNotification, SystemEvent::SpotifyStarted);
+        observe_spotify(NSWorkspaceDidTerminateApplicationNotification, SystemEvent::SpotifyQuit);
+    }
     let distributed: Retained<NSDistributedNotificationCenter> = NSDistributedNotificationCenter::defaultCenter();
     observe(&distributed, &NSString::from_str("com.apple.screenIsLocked"), SystemEvent::Lock);
     observe(&distributed, &NSString::from_str("com.apple.screenIsUnlocked"), SystemEvent::Unlock);
     watch_network(handler);
+}
+
+/// Whether an `NSWorkspace` launch or termination notification is
+/// Spotify's.
+fn is_spotify(notification: &NSNotification) -> bool {
+    let Some(info) = notification.userInfo() else { return false };
+    let Some(app) = info.objectForKey(unsafe { NSWorkspaceApplicationKey }) else { return false };
+    let Ok(app) = app.downcast::<NSRunningApplication>() else { return false };
+    app.bundleIdentifier().is_some_and(|id| id.to_string() == crate::spotify_mac::SPOTIFY_BUNDLE_ID)
 }
 
 extern "C" fn network_changed(_store: *const c_void, _keys: *const c_void, info: *mut c_void) {
@@ -110,5 +139,5 @@ fn watch_network(handler: Handler) {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
         // The store, its source and the handler live as long as the app.
     }
-    debug!("watching sleep, wake, session lock and network changes");
+    debug!("watching sleep, wake, session lock, network changes and Spotify");
 }

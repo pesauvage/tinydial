@@ -276,6 +276,9 @@ pub struct Controller<P> {
     status_pending: bool,
     /// A [`SnapshotPurpose::Header`] snapshot is in flight.
     refreshing: bool,
+    /// Spotify started or quit while the players were being read: read
+    /// them again once done.
+    refresh_again: bool,
     /// When to read the tray's state again ([`poll_interval`]).
     poll_at: Option<Instant>,
     /// Polling is on (off in the tests of other features).
@@ -352,6 +355,7 @@ impl<P: Port> Controller<P> {
             status: None,
             status_pending: false,
             refreshing: false,
+            refresh_again: false,
             poll_at: None,
             polls: true,
             menu_waiting: false,
@@ -537,6 +541,20 @@ impl<P: Port> Controller<P> {
             }
             SystemEvent::NetworkChanged if self.sleeping => debug!("network changed while asleep: left to the wake"),
             SystemEvent::NetworkChanged => self.network_settle_at = Some(now + NETWORK_SETTLE),
+            // The wake and the unlock read everything again.
+            SystemEvent::SpotifyStarted | SystemEvent::SpotifyQuit if self.sleeping || self.locked => {}
+            SystemEvent::SpotifyStarted | SystemEvent::SpotifyQuit => self.refresh_after_change(),
+        }
+    }
+
+    /// The players changed (Spotify started or quit): read them now, or
+    /// again once the read in flight is done, as it may have started
+    /// before the change.
+    fn refresh_after_change(&mut self) {
+        if self.refreshing || self.choosing {
+            self.refresh_again = true;
+        } else {
+            self.refresh();
         }
     }
 
@@ -923,7 +941,12 @@ impl<P: Port> Controller<P> {
             SnapshotPurpose::Action => {
                 self.choosing = false;
                 self.key_read = false;
-                self.schedule_poll();
+                if std::mem::take(&mut self.refresh_again) {
+                    // Queued after the action's commands.
+                    self.refresh();
+                } else {
+                    self.schedule_poll();
+                }
                 let waiting = std::mem::take(&mut self.waiting);
                 let actions: Vec<String> = waiting.iter().map(Action::to_string).collect();
                 let actions = actions.join(" ");
@@ -1083,6 +1106,12 @@ impl<P: Port> Controller<P> {
     /// A refresh ended: the next poll, and the menu waiting for it can open
     /// once the view is published ([`Self::on_done`]).
     fn refresh_done(&mut self) {
+        // An action's read in flight: the flag waits for its end.
+        if self.refresh_again && !self.choosing {
+            self.refresh_again = false;
+            self.refresh();
+            return;
+        }
         self.schedule_poll();
         if self.menu_waiting && !self.refreshing && !self.status_pending {
             self.menu_waiting = false;
@@ -2508,6 +2537,56 @@ mod tests {
         assert_eq!(t.c.deadline(), None);
         t.c.on_system(SystemEvent::Unlock, t.at(120_000));
         assert_eq!(t.commands(), [HEADER], "no discovery on unlock");
+    }
+
+    /// C8: Spotify starting or quitting reads the players at once, not at
+    /// the next poll (up to 60 s in pause).
+    #[test]
+    fn spotify_starting_or_quitting_reads_the_players_at_once() {
+        let mut t = started_playing();
+        t.c.on_system(SystemEvent::SpotifyQuit, t.at(1000));
+        assert_eq!(t.commands(), [HEADER]);
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 1010);
+        t.done(arc_status(Transport::Playing, Some(45)), 1020);
+        t.commands();
+        t.c.on_system(SystemEvent::SpotifyStarted, t.at(2000));
+        assert_eq!(t.commands(), [HEADER]);
+
+        // Asleep or locked: the wake and the unlock read everything.
+        let mut t = started_playing();
+        t.c.on_system(SystemEvent::Lock, t.at(1000));
+        t.c.on_system(SystemEvent::SpotifyQuit, t.at(1500));
+        assert!(t.commands().is_empty());
+    }
+
+    /// A read in flight may have started before Spotify quit: once it is
+    /// done, the players are read again, once.
+    #[test]
+    fn a_change_during_a_read_reads_again_after_it() {
+        let mut t = started_playing();
+        t.c.on_menu_opened(t.at(1000));
+        assert_eq!(t.commands(), [HEADER]);
+        t.c.on_system(SystemEvent::SpotifyQuit, t.at(1005));
+        t.c.on_system(SystemEvent::SpotifyQuit, t.at(1006));
+        assert!(t.commands().is_empty(), "one read at a time");
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 1010);
+        assert_eq!(t.commands(), [Command::Status(arc())]);
+        t.done(arc_status(Transport::Playing, Some(45)), 1020);
+        assert_eq!(t.commands(), [HEADER], "read again");
+        t.done(Outcome::Snapshot(SnapshotPurpose::Header, players(TransportState::Playing, LocalSpotify::NotRunning)), 1030);
+        assert_eq!(t.commands(), [Command::Status(arc())]);
+        t.done(arc_status(Transport::Playing, Some(45)), 1040);
+        assert!(t.commands().is_empty(), "once");
+
+        // During an action's read: after the action's command.
+        let mut t = started_playing();
+        t.press(Action::NextTrack, 2000);
+        assert_eq!(t.commands(), [ACTION]);
+        t.c.on_system(SystemEvent::SpotifyQuit, t.at(2005));
+        assert!(t.commands().is_empty());
+        t.done(Outcome::Snapshot(SnapshotPurpose::Action, players(TransportState::Playing, LocalSpotify::NotRunning)), 2015);
+        let commands = t.commands();
+        assert!(commands.contains(&HEADER), "{commands:?}");
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //! `WTSRegisterSessionNotification`, `WM_WTSSESSION_CHANGE` (lock, unlock,
 //! user switch); `NotifyUnicastIpAddressChange` reports the IPv4 addresses
 //! that come and go (another Wi-Fi, a cable, Wi-Fi off), from a thread of
-//! the system, posted to that window.
+//! the system, posted to that window. Spotify's media session appearing or
+//! going away (`SessionsChanged`, `spotify_win`) is posted there too: Spotify
+//! started or quit (C8).
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -25,6 +27,8 @@ use super::SystemEvent;
 
 /// Posted by the network callback.
 const WM_NETWORK_CHANGED: u32 = WM_APP + 1;
+/// Posted when Spotify's media session appears (`wparam` 1) or goes away (0).
+const WM_SPOTIFY_CHANGED: u32 = WM_APP + 2;
 
 thread_local! {
     /// The handler and the decoder, on the main thread.
@@ -53,7 +57,8 @@ pub fn watch(on_event: Box<dyn Fn(SystemEvent)>) {
     if registered.is_err() {
         warn!("cannot watch the network: NotifyUnicastIpAddressChange failed ({registered:?})");
     }
-    debug!("watching sleep, wake, session lock and network changes");
+    crate::spotify_win::watch_sessions(|running| post(WM_SPOTIFY_CHANGED, usize::from(running)));
+    debug!("watching sleep, wake, session lock, network changes and Spotify");
 }
 
 fn create_window() -> windows::core::Result<HWND> {
@@ -93,9 +98,14 @@ unsafe extern "system" fn address_changed(
     _row: *const MIB_UNICASTIPADDRESS_ROW,
     _kind: MIB_NOTIFICATION_TYPE,
 ) {
+    post(WM_NETWORK_CHANGED, 0);
+}
+
+/// Hands `message` over to the main thread, from any thread.
+fn post(message: u32, wparam: usize) {
     let window = WINDOW.load(Ordering::Relaxed);
     if window != 0 {
-        let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), WM_NETWORK_CHANGED, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe { PostMessageW(Some(HWND(window as *mut _)), message, WPARAM(wparam), LPARAM(0)) };
     }
 }
 
@@ -104,6 +114,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
         WM_POWERBROADCAST => Some(Decoder::power),
         WM_WTSSESSION_CHANGE => Some(Decoder::session),
         WM_NETWORK_CHANGED => Some(|_, _| Some(SystemEvent::NetworkChanged)),
+        WM_SPOTIFY_CHANGED => {
+            Some(|_, running| Some(if running == 1 { SystemEvent::SpotifyStarted } else { SystemEvent::SpotifyQuit }))
+        }
         _ => None,
     };
     if let Some(decode) = decode {
@@ -121,7 +134,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             // TRUE: Tinydial does not object.
             return LRESULT(1);
         }
-        if message == WM_NETWORK_CHANGED {
+        if message == WM_NETWORK_CHANGED || message == WM_SPOTIFY_CHANGED {
             return LRESULT(0);
         }
     }

@@ -1104,9 +1104,8 @@ que l'OSD soit activé ou non.
     cible). Pas de triangle tant qu'un lecteur est pilotable, même si les Sonos ne
     répondent pas (choix de l'utilisateur, 07/12/2026). La règle (`icon_choice`) est
     commune à macOS et Windows ; l'icône de Windows la suit depuis D2 (vérifié sur le
-    PC en C, C7). Le triangle arrive avec la lecture qui voit le changement : un
-    Spotify quitté n'est vu qu'à la relecture suivante (60 s en pause, §6
-    *Rafraîchissement*) ou à l'ouverture du menu. Sur macOS, cette image n'est pas *template* : elle est
+    PC en C, C7). Spotify quitté ou lancé : le triangle (ou la nouvelle cible) arrive
+    aussitôt, sans clic (C8, §6 *Rafraîchissement*). Sur macOS, cette image n'est pas *template* : elle est
     dessinée à chaque affichage, l'arc dans la couleur de texte de la barre des menus
     (`labelColor`, même gris que les icônes *template*, mesuré), le triangle en
     `systemOrange`. Elle remplace la pastille monochrome P1 de D1, qui attirait trop peu
@@ -1123,6 +1122,16 @@ aussi la sourdine, la lecture aléatoire et la répétition (§4) ; une action q
 change met le menu à jour d'après sa réponse.
 - Au démarrage, et après chaque action (la bulle donne déjà l'état : Lecture/Pause
   change tout de suite, le nouveau titre arrive avec celui de la bulle).
+- **Quand l'app Spotify se lance ou se termine** (décision de l'utilisateur, 13/12/2026,
+  C8) : menu, icône et cible tout de suite, sans attendre le polling (jusqu'à 60 s en
+  pause avant). macOS : notifications `NSWorkspaceDidLaunchApplicationNotification` et
+  `…DidTerminateApplicationNotification` de `com.spotify.client` ; Windows :
+  événement `SessionsChanged` des contrôles média (SMTC), quand la session de Spotify
+  apparaît ou disparaît (la source que Tinydial lit pour Spotify ; aucun sondage).
+  Une lecture en cours peut dater d'avant le changement : elle est refaite une fois
+  finie. Rien pendant la veille ou le verrouillage (le réveil et le déverrouillage
+  relisent tout). Tinydial ne lance jamais Spotify. Le **début d'une lecture** dans
+  Spotify n'est pas signalé : il reste vu au polling ou à l'ouverture du menu.
 - **À l'ouverture du menu** (`menuNeedsUpdate:` ; sous Windows, l'appui sur le bouton,
   le menu s'ouvrant au relâchement) : le menu attend la lecture, 200 ms au plus (75 à
   86 ms mesurés avec l'app Spotify sur le Mac), et s'ouvre à jour. Au-delà, il s'ouvre avec le dernier état connu et change quand la
@@ -1956,6 +1965,25 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     l'utilisateur) : triangle, vu par l'utilisateur, à la relecture déclenchée par le
     clic sur l'icône (la relecture périodique, 60 s en pause, l'aurait posé un peu plus
     tard : §6 *Rafraîchissement*).
+- ✅ **C8. Spotify lancé ou quitté, vu tout de suite** (décision de l'utilisateur,
+  13/12/2026 ; §6 *Rafraîchissement*), macOS et Windows. *Terminé quand* l'utilisateur
+  quitte Spotify et que le triangle ou la nouvelle cible apparaît en moins d'une
+  seconde, sans clic, sur le Mac et sur le PC.
+  - Code (branche `spotify-quit`) : `SystemEvent::SpotifyStarted` et `SpotifyQuit`
+    (`system/macos.rs` : `NSWorkspace` ; `system/windows.rs` et `spotify_win/smtc.rs` :
+    `SessionsChanged` sur un fil qui garde le gestionnaire, message posté à la fenêtre
+    cachée seulement quand la présence de Spotify change) ; le contrôleur relit les
+    lecteurs (`refresh_after_change`), ou relira après la lecture en cours (y compris
+    celle d'une action). 2 tests du contrôleur ; 429 tests sur le Mac, 408 sur le PC ;
+    `cargo xwin check` sans avertissement.
+  - Mac (13/12/2026, version de dev, Sonos actives) : Spotify quitté → notification à
+    15:51:18.843, icône et cible (Arc Ultra) à 18.940, **97 ms**, sans clic (vu par
+    l'utilisateur). Spotify lancé → relecture aussitôt (« Spotify not playing ») ; le
+    titre lancé ensuite n'est vu qu'au clic (début de lecture non signalé, voir §6).
+  - PC (13/12/2026, version de dev, Sonos coupées dans une config temporaire) :
+    Spotify quitté → `SpotifyQuit` puis triangle **2 ms** après l'événement, « tout de
+    suite » pour l'utilisateur ; Spotify rouvert → `SpotifyStarted` à l'apparition de
+    sa session média, triangle retiré, sans clic.
 - ⏳ **C5. Journée d'usage réel** (reportée de B5) : une journée de pilotage au quotidien
   sur le PC Windows de l'utilisateur, problèmes notés et corrigés.
 

@@ -73,6 +73,57 @@ pub fn session() -> Result<Option<Session>, SpotifyError> {
     Ok(None)
 }
 
+/// Whether Spotify is among `sessions`.
+fn has_spotify(manager: &Manager) -> windows::core::Result<bool> {
+    let sessions = manager.GetSessions()?;
+    for index in 0..sessions.Size()? {
+        if let Ok(id) = sessions.GetAt(index).and_then(|s| s.SourceAppUserModelId()) {
+            if is_spotify(&id.to_string_lossy()) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Calls `on_change(running)` when Spotify's media session appears or goes
+/// away (C8): Spotify started or quit. Windows' `SessionsChanged` event, no
+/// polling, from a thread of its own that keeps the manager.
+pub fn watch_sessions(on_change: impl Fn(bool) + Send + Sync + 'static) {
+    let spawned = std::thread::Builder::new().name("spotify-sessions".into()).spawn(move || {
+        ensure_com();
+        let manager = match manager() {
+            Ok(manager) => manager,
+            Err(e) => {
+                tracing::warn!("cannot watch Spotify's media session: {e}");
+                return;
+            }
+        };
+        let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(has_spotify(&manager).unwrap_or(false)));
+        let handler = windows::Foundation::TypedEventHandler::new(move |sender: windows::core::Ref<Manager>, _| {
+            if let Some(manager) = sender.as_ref() {
+                let now = has_spotify(manager)?;
+                if running.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
+                    on_change(now);
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = manager.SessionsChanged(&handler) {
+            tracing::warn!("cannot watch Spotify's media session: {e}");
+            return;
+        }
+        debug!("spotify app: watching the media sessions");
+        // The manager and its handler live as long as the app.
+        loop {
+            std::thread::park();
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("cannot watch Spotify's media session: {e}");
+    }
+}
+
 /// Spotify's session, or [`SpotifyError::NotRunning`].
 pub fn require_session() -> Result<Session, SpotifyError> {
     session()?.ok_or(SpotifyError::NotRunning)

@@ -57,7 +57,7 @@ use tracing::{debug, info, warn};
 use crate::messages::Text;
 use apple_events::{four_cc, four_cc_text, AeError, App, FourCc};
 
-const SPOTIFY_BUNDLE_ID: &str = "com.spotify.client";
+pub(crate) const SPOTIFY_BUNDLE_ID: &str = "com.spotify.client";
 /// Bound on each Apple Event, instead of Apple's 2 min default, so that a
 /// hung Spotify cannot block the command queue for long.
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(3);
