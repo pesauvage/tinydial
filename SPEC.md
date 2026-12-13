@@ -191,8 +191,9 @@ Côté API Spotify :
   (qui prennent rustls avec *ring*). TLS : rustls avec **aws-lc-rs** et les certificats
   du système (`rustls-platform-verifier`), par la feature `rustls` de `reqwest` : la
   pile du mode API (E1), partagée. Binaire release +1,5 Mo (4,9 → 6,4 Mo ; +0,8 Mo
-  compressé). macOS seulement en G3 : depuis le Mac, le `cargo check` Windows ne compile
-  ni aws-lc-rs ni ring (en-têtes MSVC absents) ; C l'ajoute sous Windows.
+  compressé). Windows depuis C6, même pile (installeur 1,7 → 2,2 Mo). Depuis le Mac,
+  aws-lc-sys (du C) ne se compile pour Windows qu'avec `cargo xwin check` (en-têtes du
+  SDK de Microsoft) ; le simple `cargo check --target` échoue (CLAUDE.md).
 - **App Spotify locale** :
   - macOS : **Apple Events envoyés directement** depuis le processus
     (`NSAppleEventDescriptor sendEventWithOptions:timeout:error:`, codes tirés de
@@ -1084,8 +1085,8 @@ que l'OSD soit activé ou non.
   (`icons/windows-tray/volume-N.png`, 16, 20, 24, 32, 40 et 48 px, de 100 % à 300 %) ;
   l'app prend la taille de la mise à l'échelle de la barre des tâches, teint le glyphe
   en blanc sur une barre sombre et en noir sur une claire (mode Windows), et change
-  d'image en direct quand le mode ou l'échelle change. Écrit en C après la fusion de D2,
-  non testé sur un PC.
+  d'image en direct quand le mode ou l'échelle change. Testé sur le PC en C (netteté,
+  tailles, échelles 100 à 150 %, mode clair et sombre).
 - **L'icône montre le volume** (décision de l'utilisateur, 30/11/2026, réalisée en D2) :
   l'aiguille de la molette tourne selon le volume de la cible courante, par crans de
   10 %, et l'arc est un trait plein jusqu'au volume, puis des points pour les crans
@@ -1102,8 +1103,10 @@ que l'OSD soit activé ou non.
     ⚠ orange remplace la molette**, l'arc continue de montrer le volume (l'arc fixe sans
     cible). Pas de triangle tant qu'un lecteur est pilotable, même si les Sonos ne
     répondent pas (choix de l'utilisateur, 07/12/2026). La règle (`icon_choice`) est
-    commune à macOS et Windows ; l'icône de Windows reste fixe pour l'instant : à
-    vérifier en C. Cette image n'est pas *template* : elle est
+    commune à macOS et Windows ; l'icône de Windows la suit depuis D2 (vérifié sur le
+    PC en C, C7). Le triangle arrive avec la lecture qui voit le changement : un
+    Spotify quitté n'est vu qu'à la relecture suivante (60 s en pause, §6
+    *Rafraîchissement*) ou à l'ouverture du menu. Sur macOS, cette image n'est pas *template* : elle est
     dessinée à chaque affichage, l'arc dans la couleur de texte de la barre des menus
     (`labelColor`, même gris que les icônes *template*, mesuré), le triangle en
     `systemOrange`. Elle remplace la pastille monochrome P1 de D1, qui attirait trop peu
@@ -1275,8 +1278,7 @@ applications, comme les autres fenêtres ; la bulle et le menu suivent le mode W
   - lancement au démarrage ;
   - « Rechercher les mises à jour automatiquement » (G3, **défaut oui**, choix de
     l'utilisateur, 12/12/2026) : une fois par jour, sur GitHub. Désactivé, seule la
-    ligne du menu vérifie, à la demande. Affiché sur macOS seulement, tant que Windows
-    ne se met pas à jour lui-même (C) ;
+    ligne du menu vérifie, à la demande. Sur macOS et Windows (C6) ;
   - « Réinitialiser et quitter » (§8), avec une confirmation dans la ligne même ;
   - en bas : version et lien « Ouvrir le journal ».
 
@@ -1463,8 +1465,16 @@ repeat        = ""
     (`renamex_np`), relance ; mot de passe administrateur seulement si Tinydial ne peut
     pas écrire dans le dossier de l'app. L'archive téléchargée par Tinydial n'est **pas
     mise en quarantaine** : Gatekeeper ne contrôle pas la nouvelle version ;
-  - Windows (C) : installeur NSIS signé de la même clé, lancé en mode *passive*, par
-    utilisateur (sans UAC) ; décrit dans `G3-REPORT.md` ;
+  - Windows (C6) : l'installeur NSIS lui-même, signé de la même clé
+    (`Tinydial_x.y.z_x64-setup.exe.sig`, entrée `windows-x86_64` de `latest.json`).
+    Au clic, le plugin le lance en mode *passive* (une fenêtre de progression, aucune
+    question), par utilisateur (sans UAC), avec `/UPDATE` (réglages gardés,
+    `hooks.nsh`) et `/R` (relance), puis termine Tinydial aussitôt
+    (`std::process::exit`) : l'icône du tray est retirée juste avant, sinon un fantôme
+    resterait jusqu'au survol. L'installeur relance Tinydial une fois l'ancien
+    processus fini : une seule instance. Pas de Mark-of-the-Web, donc pas de
+    SmartScreen. Le dossier temporaire de l'installeur (`%TEMP%\Tinydial-x.y.z-updater-…`,
+    2,3 Mo) reste ; Tinydial l'efface au lancement suivant ;
   - ce que GitHub voit : l'adresse IP et la version de Tinydial (*User-Agent*), rien
     d'autre (README, *Free and private*).
 
@@ -1901,6 +1911,51 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
   - À tester sur le PC : installation, SmartScreen, mémoire, désinstallation ; menu
     (icônes, mode sombre, raccourcis, ouverture à jour), icône du volume et triangle,
     veille, verrouillage et réseau.
+- ✅ **C6. Mises à jour sous Windows** (§8 *Releases*, suite de G3) : vérification,
+  téléchargement, installation par l'installeur NSIS et relance, comme sur macOS.
+  *Terminé quand* une mise à jour d'une version à la suivante marche de bout en bout sur
+  le PC, réglages gardés.
+  - Code (13/12/2026, branche `windows-updates`) : plugin et TLS aws-lc-rs sous
+    `cfg(any(macos, windows))` ; `updates.rs` commun aux deux systèmes (installation et
+    relance propres à chacun, §8) ; ligne du menu Windows qui suit `UpdatesLine` (texte,
+    grisée, icône grisée) ; interrupteur des Réglages réaffiché ; limite du README
+    retirée. Depuis le Mac, `cargo xwin check` compile aws-lc-sys (clang-cl et SDK de
+    xwin) : la solution cherchée en G3 (§2, CLAUDE.md). 427 tests sur le Mac.
+  - CI vérifiée à la lecture : le build Windows publie le `.exe` et son `.exe.sig`
+    (`createUpdaterArtifacts`), le job `release` écrit l'entrée `windows-x86_64` avec
+    l'URL de l'installeur et contrôle la version signée, comme pour macOS.
+  - Essai de bout en bout (13/12/2026, PC de l'utilisateur, Windows 11) : installeurs
+    0.1.1 et 0.1.2 construits sur le PC (`--config` : version, endpoint
+    `http://127.0.0.1:18457/latest.json`, `dangerousInsecureTransportProtocol`), signés
+    sur le Mac (`tauri signer sign --app-version`, la clé ne quitte pas le Mac),
+    `latest.json` servi sur le PC :
+    - 0.1.1 installée par-dessus la 0.1.0 (`/S`) : réglages identiques (SHA-256) ;
+    - 0.1.2 annoncée comme 0.1.3 : **refusée** à la vérification automatique
+      (`SignedVersionMismatch`), rien d'installé ;
+    - interrupteur « Check for updates automatically » vu dans Réglages → Général ;
+    - « Check for Updates… » : 0.1.2 téléchargée et vérifiée (2,3 Mo, 6 ms), bulle
+      « prête » ; « Install Version 0.1.2 and Relaunch » : fenêtre de progression,
+      nouvelle instance **1,6 s** après le clic, **une seule**, **une seule icône**
+      (vu par l'utilisateur) ; version 0.1.2 dans « Applications », réglages
+      identiques (SHA-256), clé `Run` gardée, Sonos trouvées ; 1 min plus tard,
+      « 0.1.2 is the latest ».
+    - Trouvé : le dossier `%TEMP%\Tinydial-0.1.2-updater-…` restait (le processus
+      finit pendant que l'installeur tourne) → effacé au lancement suivant.
+  - Non vérifié : la signature par la CI (au premier run, avec les secrets) ; un proxy
+    système (non géré, comme sur macOS).
+- ✅ **C7. Triangle de l'icône sous Windows** (§6 *Icône*) : vérifier sur le PC la règle
+  du 07/12/2026 et mettre la spec au clair (une note disait l'icône de Windows fixe).
+  *Terminé quand* le PC montre le triangle dans les cas de la règle, et seulement eux.
+  - L'icône de Windows n'a jamais été fixe : elle suit `icon_choice` depuis D2
+    (`tray/windows_icon.rs`) ; la note était périmée. États simulés vérifiés en C
+    (12/12/2026, `--tray-remote`, `.claude/windows-test-results.md`).
+  - Vrais états sur le PC (13/12/2026, Sonos coupées dans une config temporaire,
+    journal `tray icon:`) : Spotify ouvert en pause : pas de triangle, bulle active ou
+    coupée ; Lecture aléatoire refusée par le Spotify du PC : triangle avec la bulle
+    coupée, pas de triangle avec la bulle active ; Spotify quitté (geste de
+    l'utilisateur) : triangle, vu par l'utilisateur, à la relecture déclenchée par le
+    clic sur l'icône (la relecture périodique, 60 s en pause, l'aurait posé un peu plus
+    tard : §6 *Rafraîchissement*).
 - ⏳ **C5. Journée d'usage réel** (reportée de B5) : une journée de pilotage au quotidien
   sur le PC Windows de l'utilisateur, problèmes notés et corrigés.
 
@@ -2393,8 +2448,7 @@ les choix de l'utilisateur, notés ici avant le code.
     10 min pour la veille ; vérification, téléchargement, installation, relance par
     `open` une fois le processus fini, pour l'instance unique), ligne du menu
     (`UpdatesLine`), bulle `OsdIcon::Update`, réglage `update_check`, CI. macOS
-    seulement : depuis le Mac, le `cargo check` Windows ne compile pas aws-lc-sys
-    (§2) ; sous Windows, la ligne ouvre toujours la page Releases. 424 tests après la
+    seulement en G3 ; Windows en C6. 424 tests après la
     fusion de `dev` (D6 et C) ; `cargo check` Windows sans avertissement.
   - Essai de bout en bout (12/12/2026, Mac de l'utilisateur, macOS 27.2, géré par MDM) :
     builds 0.1.1 et 0.1.2 signés avec le certificat, `latest.json` servi en local

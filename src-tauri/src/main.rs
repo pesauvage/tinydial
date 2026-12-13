@@ -65,8 +65,8 @@ fn main() {
             settings::open(app);
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
-    // Updates (G3): macOS only until milestone C.
-    #[cfg(target_os = "macos")]
+    // Updates (G3 on macOS, C6 on Windows).
+    #[cfg(any(target_os = "macos", windows))]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .invoke_handler(tauri::generate_handler![
@@ -268,11 +268,7 @@ fn on_tray_event(app: &AppHandle, player: Option<&Player>, event: TrayEvent) {
         TrayEvent::Settings => settings::open(app),
         TrayEvent::Updates => {
             info!("updates line from the menu");
-            if cfg!(target_os = "macos") {
-                app.state::<Updates>().clicked();
-            } else {
-                open_with_default_app(tray::RELEASES_URL.into());
-            }
+            app.state::<Updates>().clicked();
         }
         #[cfg(target_os = "macos")]
         TrayEvent::AllowAutomation => open_with_default_app(tray::AUTOMATION_SETTINGS_URL.into()),

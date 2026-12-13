@@ -127,7 +127,7 @@ pub fn icon(line: Line, spec: &MenuSpec) -> Option<(char, Ink)> {
         },
         Line::Next => (NEXT, command(spec.next_enabled)),
         Line::Settings => (SETTING, Ink::Text),
-        Line::Updates => (DOWNLOAD, Ink::Text),
+        Line::Updates => (DOWNLOAD, command(spec.updates.enabled())),
         Line::Quit => (POWER, Ink::Text),
     })
 }
@@ -246,6 +246,18 @@ mod tests {
         for line in [Line::Mute, Line::Shuffle, Line::Repeat] {
             assert_eq!(icon(line, &spec), None, "{line:?}: its check mark");
         }
+    }
+
+    /// The updates line is greyed while the updater works (C6), its icon too.
+    #[test]
+    fn the_updates_icon_follows_its_line() {
+        use crate::tray::UpdatesLine;
+        let mut spec = menu_spec(&playing());
+        assert_eq!(icon(Line::Updates, &spec), Some((DOWNLOAD, Ink::Text)));
+        spec.updates = UpdatesLine::Downloading("0.2.0".into());
+        assert_eq!(icon(Line::Updates, &spec), Some((DOWNLOAD, Ink::Disabled)));
+        spec.updates = UpdatesLine::Install("0.2.0".into());
+        assert_eq!(icon(Line::Updates, &spec), Some((DOWNLOAD, Ink::Text)));
     }
 
     #[test]

@@ -14,7 +14,7 @@ auto-launch = "0.6"
 dirs = "7"
 quick-xml = "0.42"
 # Plain HTTP to the Sonos speakers (SOAP, port 1400), no HTTP/2; TLS only for
-# the updates, on macOS (below).
+# the updates (below).
 reqwest = { version = "0.13", default-features = false, features = ["blocking"] }
 serde = { version = "1", features = ["derive"] }
 # tauri::generate_context! writes the plugins' config (the updater's) as JSON.
@@ -48,9 +48,11 @@ objc2-core-foundation = { version = "0.3.2", features = ["objc2"] }
 objc2-core-graphics = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-quartz-core = "0.3.2"
-# Updates (G3, SPEC §8 *Releases*), macOS only until milestone C: TLS is
-# rustls with aws-lc-rs and the system's certificates (reqwest's `rustls`),
-# the stack of the API mode (E1), rather than the plugin's default, ring.
+
+# Updates (G3, C6, SPEC §8 *Releases*): TLS is rustls with aws-lc-rs and the
+# system's certificates (reqwest's `rustls`), the stack of the API mode (E1),
+# rather than the plugin's default, ring.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 tauri-plugin-updater = { version = "2.14", default-features = false }
 

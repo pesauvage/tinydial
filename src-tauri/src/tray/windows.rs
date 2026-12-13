@@ -236,6 +236,7 @@ struct Tray {
     next: MenuItem<Wry>,
     shuffle: CheckMenuItem<Wry>,
     repeat: CheckMenuItem<Wry>,
+    updates: MenuItem<Wry>,
     error_shown: bool,
     track_shown: bool,
     shown: Option<MenuSpec>,
@@ -378,6 +379,7 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
             next,
             shuffle,
             repeat,
+            updates: updates.clone(),
             error_shown: false,
             track_shown: false,
             shown: None,
@@ -532,6 +534,8 @@ impl Tray {
         self.mute.set_enabled(spec.mute_enabled)?;
         self.shuffle.set_enabled(spec.shuffle_enabled)?;
         self.repeat.set_enabled(spec.repeat_enabled)?;
+        self.updates.set_text(spec.updates.title())?;
+        self.updates.set_enabled(spec.updates.enabled())?;
         self.set_checks(spec)?;
         self.write_commands(spec)
     }

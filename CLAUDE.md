@@ -55,10 +55,13 @@ n'existe pas.
   `RUST_LOG=tinydial=debug`, le log donne la règle de cible, les latences et chaque bulle.
 
 ## Windows depuis le Mac
-- Compiler : `PATH="$(brew --prefix llvm)/bin:$PATH" cargo check --target
-  x86_64-pc-windows-msvc` (`llvm-rc` pour la ressource de Tauri).
-- Lier : même `PATH`, `XWIN_ACCEPT_LICENSE=1 cargo xwin build --target
-  x86_64-pc-windows-msvc` (et `cargo xwin test --no-run …`). Rien ne s'exécute ici.
+- Compiler : `PATH="$(brew --prefix llvm)/bin:$PATH" XWIN_ACCEPT_LICENSE=1 cargo xwin
+  check --target x86_64-pc-windows-msvc` (`llvm-rc` pour la ressource de Tauri ;
+  `cargo install cargo-xwin` s'il manque). Depuis C6, un simple `cargo check --target`
+  échoue : aws-lc-sys (TLS des mises à jour) compile du C, qui demande les en-têtes du
+  SDK de Microsoft que `cargo xwin` télécharge.
+- Lier : même commande, `build` au lieu de `check` (et `cargo xwin test --no-run …`).
+  Rien ne s'exécute ici.
 - Exécuter les tests : la CI (`gh workflow run build.yml --ref <branche>`, accord de
   l'utilisateur pour pousser), étape « Unit tests (Windows) ».
 - Tester sur le PC : `.claude/windows-test-brief.md`, résultats dans

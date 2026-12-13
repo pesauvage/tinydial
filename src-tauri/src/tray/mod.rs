@@ -65,10 +65,6 @@ use macos as platform;
 #[cfg(windows)]
 use windows as platform;
 
-/// « Mises à jour… » opens this page where Tinydial cannot update itself
-/// yet (Windows, until milestone C).
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub const RELEASES_URL: &str = "https://github.com/pesauvage/tinydial/releases";
 #[cfg(target_os = "macos")]
 pub const AUTOMATION_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
@@ -161,10 +157,9 @@ impl TrayView {
     }
 }
 
-/// The updates line (G3, SPEC §6): what the updater is doing (macOS until
-/// milestone C).
+/// The updates line (G3, C6, SPEC §6): what the updater is doing.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub enum UpdatesLine {
     /// « Mises à jour… »: a click checks now.
     #[default]
@@ -179,7 +174,7 @@ pub enum UpdatesLine {
     Installing,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 impl UpdatesLine {
     pub fn title(&self) -> String {
         match self {
@@ -532,7 +527,7 @@ fn latest() -> Option<(MenuSpec, IconChoice)> {
 }
 
 /// Shows `line` as the menu's updates line (G3). From any thread.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn set_updates_line(app: &AppHandle, line: UpdatesLine) {
     *UPDATES_LINE.lock().unwrap_or_else(PoisonError::into_inner) = line;
     on_main(app, apply_latest);

@@ -1,7 +1,8 @@
 //! The Windows tray image, as pixels (SPEC §6 *Icône*): the knob of
 //! `design/tray/volume/` in the taskbar's colours, at the notification
-//! area's size, with the orange warning in place of the knob on an error
-//! while the OSD is off. Pure, so tested on every OS; drawn by
+//! area's size, with the orange warning in place of the knob when
+//! [`super::icon_choice`] asks for it (nothing to control, or an action
+//! failed while the OSD is off). Pure, so tested on every OS; drawn by
 //! [`super::windows`].
 //!
 //! The images come as one strip per size (`icons/windows-tray/volume-N.png`,

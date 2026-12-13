@@ -53,7 +53,7 @@ So I built Tinydial.
   can be disabled) shows the new volume or track, and the icon shows the volume.
 - **The menu**: Mute, Shuffle and Repeat, with the player's current state, next to
   previous, play/pause and next; on macOS, a volume slider too.
-- **Automatic updates** (macOS): once a day, Tinydial checks GitHub for a new version,
+- **Automatic updates**: once a day, Tinydial checks GitHub for a new version,
   downloads it and verifies its signature. Then the menu offers **Install Version … and
   Relaunch**: nothing is installed until you click it. **Check for Updates…** checks at
   once.
@@ -107,7 +107,8 @@ xattr -dr com.apple.quarantine /Applications/Tinydial.app
 3. Tinydial starts. Its icon, a small dial, goes to the notification area; Windows often
    hides a new icon behind the **^** arrow: drag it onto the taskbar to keep it in view.
 
-To update, run the new installer: it closes Tinydial and keeps your settings.
+Tinydial updates itself (see *Features*). You can also run a newer installer by hand: it
+closes Tinydial and keeps your settings.
 
 ## Permissions on macOS
 
@@ -209,8 +210,6 @@ On macOS:
 - Tinydial relies on the Spotify app's scripting interface and on the Sonos speakers'
   local interface (UPnP). Neither is guaranteed by its maker: an update of the Spotify
   app or of the Sonos firmware could break them.
-- On Windows, no automatic updates yet: **Check for Updates** in the menu opens the
-  Releases page.
 - On Windows, Tinydial sees the Spotify app through Windows' media controls:
   - Spotify counts as open once it has played something since it started; until
     then, Tinydial says *Spotify isn't responding*.

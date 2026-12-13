@@ -5,17 +5,21 @@
 //! whenever the menu's updates line is clicked. A newer version is
 //! downloaded and its signature verified at once (`tauri-plugin-updater`,
 //! with the public key of `tauri.conf.json`); the line then offers to
-//! install it. Nothing is installed without that click. Installing swaps
-//! the app bundles, then Tinydial quits and a shell relaunches it once this
-//! process is gone (the single instance would otherwise hand the new
-//! process over to this one).
+//! install it. Nothing is installed without that click.
+//!
+//! - macOS: installing swaps the app bundles, then Tinydial quits and a
+//!   shell relaunches it once this process is gone (the single instance
+//!   would otherwise hand the new process over to this one).
+//! - Windows (C6): the plugin starts the NSIS installer, signed with the
+//!   same key, in passive mode (a progress window, no question) and for the
+//!   current user (no UAC), then ends this process at once
+//!   (`std::process::exit`); the installer puts the new version in place,
+//!   keeps the settings (`/UPDATE`, `windows/hooks.nsh`) and starts it
+//!   (`/R`). Before the exit, the tray icon is taken away, or a ghost would
+//!   stay until the pointer passes over it.
 //!
 //! A check asked from the menu answers with a bubble (up to date, ready,
 //! failed); the daily one only changes the menu line, and logs.
-//!
-//! macOS only until milestone C: on Windows, the line opens the Releases
-//! page (`tray::RELEASES_URL`).
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -93,22 +97,22 @@ pub struct Updates {
 }
 
 impl Updates {
-    /// Starts the updater's thread (macOS; nothing elsewhere yet).
+    /// Starts the updater's thread.
     pub fn start(app: &AppHandle) -> Self {
         let shared = Arc::new(Shared::default());
-        #[cfg(target_os = "macos")]
-        {
-            let app = app.clone();
-            let thread_shared = shared.clone();
-            if let Err(e) = std::thread::Builder::new()
-                .name("updates".into())
-                .spawn(move || macos::run(&app, &thread_shared))
-            {
-                tracing::error!("cannot start the updates thread: {e}");
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = app;
+        #[cfg(any(target_os = "macos", windows))]
+        let app = app.clone();
+        #[cfg(any(target_os = "macos", windows))]
+        let thread_shared = shared.clone();
+        #[cfg(any(target_os = "macos", windows))]
+        if let Err(e) = std::thread::Builder::new()
+            .name("updates".into())
+            .spawn(move || run::run(&app, &thread_shared))
+        {
+            tracing::error!("cannot start the updates thread: {e}");
+        }
         Self { shared }
     }
 
@@ -133,10 +137,20 @@ impl Shared {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
+/// `Tinydial-0.1.2-updater-uyrmL5`: a folder the updater made for an
+/// installer (`tauri-plugin-updater`: `{app}-{version}-updater-{random}`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_installer_folder(name: &str, app_name: &str) -> bool {
+    name.strip_prefix(app_name)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.split_once("-updater-"))
+        .is_some_and(|(version, random)| {
+            !random.is_empty() && version.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+mod run {
     use std::time::{Duration, Instant, SystemTime};
 
     use tauri::{AppHandle, Manager};
@@ -159,6 +173,8 @@ mod macos {
     }
 
     pub(super) fn run(app: &AppHandle, shared: &Shared) {
+        #[cfg(windows)]
+        remove_old_installers(&app.package_info().name);
         let mut schedule = Schedule::at_launch(SystemTime::now());
         let mut ready: Option<Ready> = None;
         loop {
@@ -196,6 +212,12 @@ mod macos {
             let updater = app
                 .updater_builder()
                 .timeout(TIMEOUT)
+                // Windows: the plugin ends the process once the installer
+                // is started.
+                .on_before_exit({
+                    let app = app.clone();
+                    move || before_exit(&app)
+                })
                 // GitHub sees Tinydial's version, not the plugin's (README).
                 .configure_client({
                     let agent = format!("Tinydial/{current}");
@@ -252,6 +274,8 @@ mod macos {
         let version = ready.update.version.clone();
         tray::set_updates_line(app, UpdatesLine::Installing);
         let started = Instant::now();
+        #[cfg(windows)]
+        info!("update {version}: starting its installer, which relaunches Tinydial");
         match ready.update.install(&ready.bytes) {
             Ok(()) => {
                 info!("update {version} installed in {} ms, relaunching", started.elapsed().as_millis());
@@ -267,8 +291,51 @@ mod macos {
         }
     }
 
-    /// Quits, and has a shell open the app again once this process is gone.
+    /// Windows: the installer is started, this process ends now. Takes the
+    /// tray icon away first (on the main thread, which owns it), waiting
+    /// at most a second.
+    fn before_exit(app: &AppHandle) {
+        info!("update: installer started, Tinydial quits");
+        let (done, wait) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        let asked = app.run_on_main_thread(move || {
+            if let Some(tray) = handle.tray_by_id("main") {
+                let _ = tray.set_visible(false);
+            }
+            let _ = done.send(());
+        });
+        if asked.is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(1));
+        }
+    }
+
+    /// Windows: the folder where the plugin put the last installer stays
+    /// (`%TEMP%\Tinydial-0.1.2-updater-…`, 2.3 MB): the process ended while
+    /// the installer ran. Removed at the next launch.
+    #[cfg(windows)]
+    fn remove_old_installers(app_name: &str) {
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if super::is_installer_folder(&name.to_string_lossy(), app_name) {
+                match std::fs::remove_dir_all(entry.path()) {
+                    Ok(()) => info!("update: old installer folder {} removed", name.to_string_lossy()),
+                    Err(e) => warn!("update: cannot remove {}: {e}", entry.path().display()),
+                }
+            }
+        }
+    }
+
+    /// Windows: never reached, the plugin ends the process.
+    #[cfg(windows)]
     fn relaunch(app: &AppHandle) {
+        app.exit(0);
+    }
+
+    /// Quits, and has a shell open the app again once this process is gone.
+    #[cfg(target_os = "macos")]
+    fn relaunch(app: &AppHandle) {
+        use std::process::Command;
         let bundle = std::env::current_exe().ok().and_then(|exe| bundle_of(&exe));
         match bundle {
             Some(bundle) => {
@@ -289,7 +356,8 @@ mod macos {
     }
 
     /// `/Applications/Tinydial.app` for its `Contents/MacOS/tinydial`.
-    pub(super) fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    pub(super) fn bundle_of(exe: &std::path::Path) -> Option<std::path::PathBuf> {
         let macos = exe.parent()?;
         let contents = macos.parent()?;
         let bundle = contents.parent()?;
@@ -370,14 +438,24 @@ mod tests {
         assert_eq!(Failure::Install.text().get(), "Impossible d'installer la mise à jour");
     }
 
+    #[test]
+    fn only_the_updaters_folders_are_removed() {
+        assert!(is_installer_folder("Tinydial-0.1.2-updater-uyrmL5", "Tinydial"));
+        assert!(!is_installer_folder("Tinydial-0.1.2-updater-", "Tinydial"));
+        assert!(!is_installer_folder("Tinydial-notes-updater-x", "Tinydial"));
+        assert!(!is_installer_folder("Tinydialx-0.1.2-updater-abc", "Tinydial"));
+        assert!(!is_installer_folder("Other-0.1.2-updater-abc", "Tinydial"));
+        assert!(!is_installer_folder("Tinydial", "Tinydial"));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn the_bundle_is_found_from_the_binary() {
         use std::path::Path;
         assert_eq!(
-            macos::bundle_of(Path::new("/Applications/Tinydial.app/Contents/MacOS/tinydial")).as_deref(),
+            run::bundle_of(Path::new("/Applications/Tinydial.app/Contents/MacOS/tinydial")).as_deref(),
             Some(Path::new("/Applications/Tinydial.app"))
         );
-        assert_eq!(macos::bundle_of(Path::new("/Users/me/tinydial/target/debug/tinydial")), None);
+        assert_eq!(run::bundle_of(Path::new("/Users/me/tinydial/target/debug/tinydial")), None);
     }
 }
