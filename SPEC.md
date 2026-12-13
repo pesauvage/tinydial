@@ -2646,7 +2646,25 @@ les choix de l'utilisateur, notés ici avant le code.
     (`sonos_hosts`), désinstallation, limites connues, compiler depuis les
     sources, licence. Chaque fait vérifié dans le
     code ou la spec (rapport F1).
-- ⏳ **F2.** Release v1.0.0.
+- 🔄 **F2. Release v1.0.0** (choix de l'utilisateur, 13/12/2026 : v1.0.0 sans le mode
+  API ; le jalon E arrivera dans une version suivante, par les mises à jour
+  automatiques). *Terminé quand* la release v1.0.0 est publiée sur GitHub avec le dmg,
+  l'installeur, les archives de mise à jour, leurs `.sig` et `latest.json`, et que les
+  Tinydial 0.1.0 installés sur le Mac et le PC (endpoint GitHub) la trouvent,
+  l'installent et relancent.
+  - Version 1.0.0 dans `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `package.json`
+    et `package-lock.json`.
+  - Onglet « Mode API » des Réglages **gardé** tel quel (interrupteur grisé
+    « Disponible dans une prochaine version ») : choix de l'utilisateur, 13/12/2026, ma
+    recommandation.
+  - README : liens vers la dernière release (`releases/latest`) avec le nom des
+    fichiers, phrase du mode API (« will come in a later version ») et une limite
+    connue « No Spotify API mode yet ». Pas de nouvelles conditions de Spotify à relire
+    pour cette version (sans mode API).
+  - Reste non vérifié : le premier lancement du dmg téléchargé (« Open Anyway »,
+    `xattr`) sur un **Mac non géré** (aucun disponible ; le Mac de l'utilisateur est
+    géré par MDM, §8), et l'avertissement SmartScreen d'un installeur téléchargé par un
+    navigateur.
 
 ### Tests unitaires
 Sur la logique pure :

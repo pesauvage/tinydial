@@ -4,7 +4,8 @@ Control your music from the keyboard on macOS and Windows: volume, play/pause, n
 with global shortcuts, for the **Spotify app** on your Mac/Windows and your **Sonos speakers**.
 A small bubble shows what happened.
 
-An optional Spotify API mode is in progress.
+An optional Spotify API mode, for devices that the Spotify app on your computer
+doesn't control (your phone, a Connect speaker), will come in a later version.
 
 <p align="center">
   <img src="docs/bubble.png" width="620" alt="Two bubbles: the volume at 45%, and the track “Les Nuits de juillet” by Camille Arden after Next">
@@ -69,8 +70,8 @@ same network as the speakers.
 
 ## Install on macOS
 
-1. Download the `.dmg` file from the
-   [Releases page](https://github.com/pesauvage/tinydial/releases).
+1. Download `Tinydial_x.y.z_aarch64.dmg` from the
+   [latest release](https://github.com/pesauvage/tinydial/releases/latest).
 2. Open it and drag **Tinydial** to **Applications**. Tinydial must be in Applications
    to open at login.
 3. Open Tinydial from Applications. Its icon, a small dial, appears in the menu bar; it
@@ -98,7 +99,7 @@ xattr -dr com.apple.quarantine /Applications/Tinydial.app
 ## Install on Windows
 
 1. Download `Tinydial_x.y.z_x64-setup.exe` from the
-   [Releases page](https://github.com/pesauvage/tinydial/releases).
+   [latest release](https://github.com/pesauvage/tinydial/releases/latest).
 2. Open it. Tinydial isn't signed, so Windows warns about an unknown publisher (or
    SmartScreen says *Windows protected your PC*: click **More info**, then
    **Run anyway**). The installer asks for no administrator rights: it installs
@@ -197,6 +198,9 @@ On macOS:
 
 ## Known limitations
 
+- No Spotify API mode yet: Tinydial controls Spotify through the Spotify app on your
+  computer, which must be open. Music started from your phone on a device that this
+  app doesn't control is out of reach.
 - One player at a time, chosen by Tinydial; no way to pick one by hand.
 - Not tested with a Spotify Free account.
 - No like, no switching the Spotify device, no grouping of Sonos speakers.
