@@ -2205,6 +2205,14 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     la largeur du menu, textes raccourcis (§6 *Largeur du menu*) ; « Ouvrir le journal »
     retiré du menu (§8). App installée sur le Mac (12/12/2026) : menu, survol des lignes
     d'alerte et ordre des onglets validés par l'utilisateur.
+  - Correctif (13/12/2026), trouvé à l'installation de `dev` sur le PC : sous Windows,
+    les icônes du menu étaient décalées d'un cran sous Réglages (Quit avec l'icône de
+    téléchargement, `cannot put the icon of Quit (position 13)` dans le journal), car la
+    table des positions gardait « Ouvrir le journal ». Le menu Windows est maintenant
+    construit à partir de la même liste ordonnée que celle des positions
+    (`windows_menu::FIXED`), avec un test qui la compare au menu du §6. 425 tests (Mac),
+    404 (PC). Installé sur le PC : plus d'avertissement, icônes justes (roue, flèche,
+    marche/arrêt) validées par l'utilisateur.
 
 ### Jalon E — Mode API Spotify
 - ⏳ **E1.** Auth (§3) : PKCE, serveur de callback, `token.json` (0600 / DPAPI), refresh

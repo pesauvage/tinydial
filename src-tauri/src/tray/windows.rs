@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, ContextMenu, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, ContextMenu, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent};
 use tauri::{AppHandle, Wry};
 use tauri_plugin_global_shortcut::Shortcut;
@@ -297,24 +297,33 @@ pub fn install(tray: &tauri::tray::TrayIcon, on_event: Box<dyn Fn(TrayEvent) + S
     let settings = item("settings", Text::Settings.get(), true)?;
     let updates = item("updates", Text::Updates.get(), true)?;
     let quit = item("quit", Text::Quit.get(), true)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &player,
-            &mute,
-            &PredefinedMenuItem::separator(app)?,
-            &previous,
-            &play_pause,
-            &next,
-            &PredefinedMenuItem::separator(app)?,
-            &shuffle,
-            &repeat,
-            &PredefinedMenuItem::separator(app)?,
-            &settings,
-            &updates,
-            &quit,
-        ],
-    )?;
+    // In the order of `lines::FIXED`, which `lines::position` counts in.
+    let separators = lines::FIXED
+        .iter()
+        .filter(|entry| entry.is_none())
+        .map(|_| PredefinedMenuItem::separator(app))
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let mut separator = separators.iter();
+    let entries: Vec<&dyn IsMenuItem<Wry>> = lines::FIXED
+        .iter()
+        .map(|entry| -> &dyn IsMenuItem<Wry> {
+            match entry {
+                None => separator.next().expect("one separator for each None"),
+                Some(Line::Player) => &player,
+                Some(Line::Mute) => &mute,
+                Some(Line::Previous) => &previous,
+                Some(Line::PlayPause) => &play_pause,
+                Some(Line::Next) => &next,
+                Some(Line::Shuffle) => &shuffle,
+                Some(Line::Repeat) => &repeat,
+                Some(Line::Settings) => &settings,
+                Some(Line::Updates) => &updates,
+                Some(Line::Quit) => &quit,
+                Some(Line::Error | Line::Track) => unreachable!("inserted above the others"),
+            }
+        })
+        .collect();
+    let menu = Menu::with_items(app, &entries)?;
     tray.set_menu(Some(menu.clone()))?;
     let hmenu = menu.hpopupmenu()?;
     let _ = APP.set(app.clone());

@@ -4,9 +4,9 @@
 
 use super::{MenuSpec, PlayPauseLine};
 
-/// The menu's lines, in their order. The error and the title are there only
-/// when they have something to say (Tauri's menu inserts and removes them);
-/// three separators come after Mute, after Next and after Repeat.
+/// The menu's lines. The error and the title are there only when they have
+/// something to say (Tauri's menu inserts and removes them, above the
+/// others); the rest is [`FIXED`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Line {
     Error,
@@ -21,12 +21,31 @@ pub enum Line {
     Shuffle,
     Repeat,
     Settings,
-    Log,
     Updates,
     Quit,
 }
 
-pub const LINES: [Line; 13] = [
+/// The menu below the error and the title, in its order, `None` for a
+/// separator. [`super::windows`] builds the menu from it and [`position`]
+/// counts in it, so that the icons cannot land on the wrong line.
+pub const FIXED: [Option<Line>; 13] = [
+    Some(Line::Player),
+    Some(Line::Mute),
+    None,
+    Some(Line::Previous),
+    Some(Line::PlayPause),
+    Some(Line::Next),
+    None,
+    Some(Line::Shuffle),
+    Some(Line::Repeat),
+    None,
+    Some(Line::Settings),
+    Some(Line::Updates),
+    Some(Line::Quit),
+];
+
+/// Every line, in the menu's order.
+pub const LINES: [Line; 12] = [
     Line::Error,
     Line::Track,
     Line::Player,
@@ -37,7 +56,6 @@ pub const LINES: [Line; 13] = [
     Line::Shuffle,
     Line::Repeat,
     Line::Settings,
-    Line::Log,
     Line::Updates,
     Line::Quit,
 ];
@@ -61,7 +79,6 @@ pub const PLAY: char = '\u{E768}'; // play.fill
 pub const PAUSE: char = '\u{E769}'; // pause.fill
 pub const NEXT: char = '\u{E893}'; // forward.fill
 pub const SETTING: char = '\u{E713}'; // gearshape
-pub const DOCUMENT: char = '\u{E8A5}'; // doc.text
 pub const DOWNLOAD: char = '\u{E896}'; // arrow.down.circle
 pub const POWER: char = '\u{E7E8}'; // power
 pub const WARNING: char = '\u{E7BA}'; // exclamationmark.triangle
@@ -86,20 +103,10 @@ pub fn position(line: Line, error: bool, track: bool) -> u32 {
     match line {
         Line::Error => 0,
         Line::Track => u32::from(error),
-        Line::Player => above,
-        Line::Mute => above + 1,
-        // A separator after Mute.
-        Line::Previous => above + 3,
-        Line::PlayPause => above + 4,
-        Line::Next => above + 5,
-        // A separator after Next.
-        Line::Shuffle => above + 7,
-        Line::Repeat => above + 8,
-        // A separator after Repeat.
-        Line::Settings => above + 10,
-        Line::Log => above + 11,
-        Line::Updates => above + 12,
-        Line::Quit => above + 13,
+        _ => {
+            let index = FIXED.iter().position(|&entry| entry == Some(line));
+            above + index.expect("every line but the error and the title is in FIXED") as u32
+        }
     }
 }
 
@@ -120,7 +127,6 @@ pub fn icon(line: Line, spec: &MenuSpec) -> Option<(char, Ink)> {
         },
         Line::Next => (NEXT, command(spec.next_enabled)),
         Line::Settings => (SETTING, Ink::Text),
-        Line::Log => (DOCUMENT, Ink::Text),
         Line::Updates => (DOWNLOAD, Ink::Text),
         Line::Quit => (POWER, Ink::Text),
     })
@@ -169,15 +175,52 @@ mod tests {
         assert_eq!(position(Line::Player, false, false), 0);
         assert_eq!(position(Line::Mute, false, false), 1);
         assert_eq!(position(Line::Previous, false, false), 3, "after the separator");
-        assert_eq!(position(Line::Quit, false, false), 13);
+        assert_eq!(position(Line::Settings, false, false), 10);
+        assert_eq!(position(Line::Updates, false, false), 11);
+        assert_eq!(position(Line::Quit, false, false), 12, "the last line of the menu");
         assert_eq!(position(Line::Track, false, true), 0);
         assert_eq!(position(Line::Player, false, true), 1);
         assert_eq!(position(Line::Track, true, true), 1);
         assert_eq!(position(Line::Next, true, true), 7);
         assert_eq!(position(Line::Settings, true, false), 11);
-        // Every line shown: positions 0 to 15 but the three separators.
+        // Every line shown: positions 0 to 14 but the three separators.
         let all: Vec<u32> = LINES.iter().map(|&line| position(line, true, true)).collect();
-        assert_eq!(all, [0, 1, 2, 3, 5, 6, 7, 9, 10, 12, 13, 14, 15]);
+        assert_eq!(all, [0, 1, 2, 3, 5, 6, 7, 9, 10, 12, 13, 14]);
+    }
+
+    /// The menu of SPEC §6 (« Ouvrir le journal » left it in D6): a line
+    /// that is not in the menu shifted every icon below it by one.
+    #[test]
+    fn every_line_is_in_the_menu_once_and_in_order() {
+        use Line::*;
+        assert_eq!(
+            FIXED,
+            [
+                Some(Player),
+                Some(Mute),
+                None,
+                Some(Previous),
+                Some(PlayPause),
+                Some(Next),
+                None,
+                Some(Shuffle),
+                Some(Repeat),
+                None,
+                Some(Settings),
+                Some(Updates),
+                Some(Quit),
+            ]
+        );
+        let menu: Vec<Line> = [Error, Track].into_iter().chain(FIXED.iter().flatten().copied()).collect();
+        assert_eq!(menu, LINES, "LINES is the menu's lines, no more");
+        // Each position is the line's own, and the last one is the menu's last.
+        for (n, entry) in FIXED.iter().enumerate() {
+            if let Some(line) = entry {
+                assert_eq!(position(*line, false, false), n as u32, "{line:?}");
+                assert_eq!(position(*line, true, true), n as u32 + 2, "{line:?}");
+            }
+        }
+        assert_eq!(position(Quit, true, true) as usize, 2 + FIXED.len() - 1);
     }
 
     #[test]
