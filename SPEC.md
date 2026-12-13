@@ -2667,6 +2667,11 @@ les choix de l'utilisateur, notés ici avant le code.
     produit l'archive de mise à jour (« no updater-enabled targets were built »). Le
     job `release` aurait échoué faute d'archive. Corrigé par `tauri.macos.conf.json`
     (cibles `app` et `dmg`, fusionné par Tauri sur macOS seulement).
+  - Tag `v1.0.0` sur 0bcb2ab (run 49158244080) : builds verts, job `release` en échec
+    (« No such file: dist/Tinydial.app.tar.gz.sig ») : l'artefact macOS garde ses
+    dossiers (`dmg/`, `macos/`), que `latest.json` et `files: dist/*` ne voyaient pas.
+    Aucune release créée. Corrigé : étape « Flatten the files » avant `latest.json`
+    (essayée sur les fichiers du run 49157407906). Tag déplacé sur le correctif.
   - Reste non vérifié : le premier lancement du dmg téléchargé (« Open Anyway »,
     `xattr`) sur un **Mac non géré** (aucun disponible ; le Mac de l'utilisateur est
     géré par MDM, §8), et l'avertissement SmartScreen d'un installeur téléchargé par un

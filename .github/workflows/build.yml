@@ -111,6 +111,14 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The macOS artifact keeps its folders (dmg/, macos/): every file goes up
+      # into dist/, where latest.json and the release look for them.
+      - name: Flatten the files
+        run: |
+          find dist -mindepth 2 -type f -exec mv -n {} dist/ \;
+          find dist -mindepth 1 -type d -empty -delete
+          ls -l dist
+
       - name: Write latest.json
         env:
           TAG: ${{ github.ref_name }}
