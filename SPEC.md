@@ -2020,7 +2020,7 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     431 tests sur le Mac ; `cargo xwin check` sans avertissement. CI (run
     49130437559, 13/12/2026) : **410 tests Windows verts** ; installeur Windows construit
     et signé une fois les secrets posés ; build macOS en échec à la signature (identité
-    introuvable, voir G3 *Clés*), corrigé ensuite dans la CI.
+    introuvable, voir G3 *Clés*), corrigé dans la CI : run 49147646486 vert.
   - Essai `HTAudioIn` sur l'Arc Ultra (13/12/2026) : télé éteinte 33554494 (deux
     lectures), télé allumée avec du son 33554490 ; `GetTransportInfo` dit `PLAYING`
     dans les deux cas.
@@ -2532,7 +2532,11 @@ les choix de l'utilisateur, notés ici avant le code.
     n'a pas suffi (run 49146803134) : avec `APPLE_CERTIFICATE`, le bundler de Tauri ne
     retient que les certificats d'Apple (« Developer ID Application: »…). La CI importe
     donc elle-même le `.p12` dans un trousseau temporaire, et le bundler signe par le
-    nom de l'identité (`APPLE_SIGNING_IDENTITY`), comme sur le Mac.
+    nom de l'identité (`APPLE_SIGNING_IDENTITY`), comme sur le Mac. Run 49147646486
+    (13/12/2026) **vert** : `.app`, `.dmg` et `Tinydial.app.tar.gz` signés « Tinydial
+    Code Signing » (`CSSMERR_TP_NOT_TRUSTED` pour `find-identity`, sans effet sur
+    `codesign`) avec sa signature de mise à jour `.sig` ; installeur Windows et son
+    `.sig`. Pas de release (pas de tag).
     Copie des clés hors du Mac faite le 12/12/2026 : iCloud Drive › `Tinydial-cles`
     (choix de l'utilisateur, copie en clair, identique à `~/.tauri/`).
   - Code : `updates.rs` (fil « updates » : planning en heure murale, relu toutes les
