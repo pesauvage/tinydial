@@ -1437,7 +1437,8 @@ repeat        = ""
     Confidentialité et sécurité → **« Ouvrir quand même »** ;
   - alternative : `xattr -dr com.apple.quarantine /Applications/Tinydial.app`.
   - À valider sur la version actuelle de macOS. Écrit dans le README en F1, d'après
-    cette spec ; à vérifier en F2 sur un Mac non géré, avec le dmg de la release.
+    cette spec ; à vérifier sur un Mac non géré, avec le dmg de la release
+    (pas fait en F2 : aucun Mac non géré disponible).
 - **Mac géré par MDM** (constaté le 28/11/2026 sur macOS 27.2.1, Workspace ONE) : si le
   profil impose `DisableOverride = 1` (`defaults read "/Library/Managed
   Preferences/com.apple.systempolicy.managed" DisableOverride`), « Ouvrir quand même »
@@ -2646,7 +2647,7 @@ les choix de l'utilisateur, notés ici avant le code.
     (`sonos_hosts`), désinstallation, limites connues, compiler depuis les
     sources, licence. Chaque fait vérifié dans le
     code ou la spec (rapport F1).
-- 🔄 **F2. Release v1.0.0** (choix de l'utilisateur, 13/12/2026 : v1.0.0 sans le mode
+- ✅ **F2. Release v1.0.0** (choix de l'utilisateur, 13/12/2026 : v1.0.0 sans le mode
   API ; le jalon E arrivera dans une version suivante, par les mises à jour
   automatiques). *Terminé quand* la release v1.0.0 est publiée sur GitHub avec le dmg,
   l'installeur, les archives de mise à jour, leurs `.sig` et `latest.json`, et que les
@@ -2671,11 +2672,39 @@ les choix de l'utilisateur, notés ici avant le code.
     (« No such file: dist/Tinydial.app.tar.gz.sig ») : l'artefact macOS garde ses
     dossiers (`dmg/`, `macos/`), que `latest.json` et `files: dist/*` ne voyaient pas.
     Aucune release créée. Corrigé : étape « Flatten the files » avant `latest.json`
-    (essayée sur les fichiers du run 49157407906). Tag déplacé sur le correctif.
-  - Reste non vérifié : le premier lancement du dmg téléchargé (« Open Anyway »,
-    `xattr`) sur un **Mac non géré** (aucun disponible ; le Mac de l'utilisateur est
-    géré par MDM, §8), et l'avertissement SmartScreen d'un installeur téléchargé par un
-    navigateur.
+    (essayée sur les fichiers du run 49157407906). Tag supprimé puis reposé sur le correctif
+    (accord de l'utilisateur).
+  - Brouillon (run 49165799784) vérifié : 6 fichiers (`latest.json`, dmg, installeur,
+    `Tinydial.app.tar.gz`, deux `.sig`) ; `latest.json` en 1.0.0, URL
+    `releases/download/v1.0.0/…` pour `darwin-aarch64` et `windows-x86_64`, signatures
+    égales aux `.sig`, faites pour `version:1.0.0` par la clé `9C0E07D063267D29` ; app du
+    dmg signée « Tinydial Code Signing » (`certificate leaf = H"db2d…2cf4"`),
+    `codesign --verify --strict` OK.
+  - **Publiée** le 14/12/2026 en release normale (choix de l'utilisateur, ma
+    recommandation : `releases/latest` ne voit pas les pre-releases, les apps
+    n'auraient pas trouvé la 1.0.0) : https://github.com/pesauvage/tinydial/releases/tag/v1.0.0.
+    Notes de la v1.0.0 : présentation, téléchargements, « pas encore de mode API ». Les
+    suivantes ne diront que les changements (nouveautés, corrections : choix de
+    l'utilisateur).
+  - **Mac de l'utilisateur** (Mac géré, 0.1.0 de G3 dans `/Applications`, 14/12/2026) :
+    « Rechercher les mises à jour… » → 1.0.0 trouvée en 570 ms, téléchargée et vérifiée
+    (3 218 832 octets, 520 ms) ; « Installer la version 1.0.0 et relancer » → installée
+    en 53 ms, Tinydial 1.0.0 relancé 1,0 s plus tard, une seule instance ; nouvelle
+    vérification : « 1.0.0 is the latest ». App : même exigence désignée (certificat),
+    `codesign --verify --strict` OK, pas de quarantaine. **Automatisation gardée** :
+    volume de l'app Spotify au clavier sans erreur. Touches média : activées ce jour-là
+    pour la première fois dans les Réglages (désactivées avant la mise à jour), macOS a
+    demandé la permission, accordée ; ⏯ et Volume ± ensuite reçus. Ce n'est donc pas un
+    essai « permission gardée » (G2 l'a vérifié, essai 4).
+  - **Restent à faire** :
+    - **Réseau local après la mise à jour** : l'utilisateur n'était pas chez lui
+      (« no speaker found »), Sonos non joignables ; vérifier chez lui que les Sonos
+      sont trouvées sans demande de macOS (gardé de 0.1.1 à 0.1.2 en G3) ;
+    - **PC** (0.1.0 de `spotify-quit`, endpoint GitHub) : éteint ; essai de la mise à jour
+      vers la 1.0.0 à faire (le mécanisme a été vérifié en C6 avec un serveur local) ;
+    - premier lancement du dmg téléchargé (« Open Anyway », `xattr`) sur un **Mac non
+      géré** (aucun disponible ; le Mac de l'utilisateur est géré par MDM, §8), et
+      l'avertissement SmartScreen d'un installeur téléchargé par un navigateur.
 
 ### Tests unitaires
 Sur la logique pure :
