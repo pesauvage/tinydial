@@ -287,16 +287,15 @@ pub enum CaptureError {
     /// Not a usable shortcut (Option alone on macOS, unknown key, media
     /// key…).
     Invalid(ShortcutError),
-    /// Windows: without Ctrl, Alt or Win, the key would be caught in every
-    /// app (« Ajoutez Ctrl, Alt ou Win », design R-1).
-    NeedsModifier,
     /// Another action has the same keys.
     Taken(Action),
 }
 
 /// Checks a combination typed in Settings for `action`, against the other
 /// actions' shortcuts. Returns the shortcut to save; the OS may still
-/// refuse it when it is registered.
+/// refuse it when it is registered. A key without modifiers is accepted on
+/// both systems (F24 alone, from a programmable keyboard): choosing a
+/// sensible one is the user's call (SPEC §7 *Modificateurs*).
 pub fn check_capture(
     shortcuts: &config::Shortcuts,
     action: Action,
@@ -306,9 +305,6 @@ pub fn check_capture(
     let shortcut = parse(text, platform)
         .map_err(CaptureError::Invalid)?
         .ok_or(CaptureError::Invalid(ShortcutError::MissingKey))?;
-    if platform == Platform::Windows && !shortcut.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER) {
-        return Err(CaptureError::NeedsModifier);
-    }
     let taken = Action::ALL.into_iter().filter(|other| *other != action).find(|other| {
         matches!(parse(other.shortcut_text(shortcuts), platform), Ok(Some(theirs)) if same_keys(&theirs, &shortcut))
     });
@@ -699,12 +695,26 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_needs_ctrl_alt_or_win_on_windows() {
+    fn a_capture_takes_any_key_on_windows() {
         let defaults = config::Shortcuts::defaults_for(WIN);
-        let check = |code, mods| check_capture(&defaults, Action::NextTrack, &captured_text(&captured(code, mods), WIN), WIN);
-        assert_eq!(check("ArrowUp", ""), Err(CaptureError::NeedsModifier));
-        assert_eq!(check("ArrowUp", "s"), Err(CaptureError::NeedsModifier));
+        let check = |code: &str, mods: &str| check_capture(&defaults, Action::NextTrack, &captured_text(&captured(code, mods), WIN), WIN);
+        // F13 to F24 alone (a programmable keyboard), or any key the user picks.
+        let f_keys = [
+            Code::F13, Code::F14, Code::F15, Code::F16, Code::F17, Code::F18,
+            Code::F19, Code::F20, Code::F21, Code::F22, Code::F23, Code::F24,
+        ];
+        for (n, key) in (13..=24).zip(f_keys) {
+            let code = format!("F{n}");
+            assert_eq!(captured_text(&captured(&code, ""), WIN), code);
+            let shortcut = check(&code, "").unwrap();
+            assert_eq!((shortcut.mods, shortcut.key), (Modifiers::empty(), key));
+        }
+        assert!(check("ArrowUp", "").is_ok());
+        assert!(check("ArrowUp", "s").is_ok());
+        assert!(check("KeyN", "").is_ok());
         assert!(check("KeyN", "a").is_ok());
+        // Option alone is a macOS limit only.
+        assert!(check("KeyN", "as").is_ok());
         assert!(check("KeyN", "c").is_ok());
         assert!(check("KeyN", "m").is_ok());
     }

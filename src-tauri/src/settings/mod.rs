@@ -270,7 +270,6 @@ fn capture_problem(error: &CaptureError, lang: Lang) -> String {
         }
         CaptureError::Invalid(ShortcutError::MediaKey(_)) => Text::SettingsShortcutMediaKey,
         CaptureError::Invalid(_) => Text::SettingsShortcutUnknownKey,
-        CaptureError::NeedsModifier => Text::SettingsShortcutNeedsModifier,
         CaptureError::Taken(other) => {
             return messages::fill(Text::SettingsShortcutTaken.in_lang(lang), &[("action", action_name(*other).in_lang(lang))]);
         }
@@ -952,7 +951,6 @@ mod tests {
     fn capture_problems_say_what_to_do() {
         let option = CaptureError::Invalid(ShortcutError::OptionOnly);
         assert_eq!(capture_problem(&option, Lang::Fr), "macOS refuse ⌥ ou ⌥⇧ seuls : ajoutez ⌘ ou ⌃.");
-        assert_eq!(capture_problem(&CaptureError::NeedsModifier, Lang::Fr), "Ajoutez Ctrl, Alt ou Win.");
         assert_eq!(capture_problem(&CaptureError::Taken(Action::PrevTrack), Lang::Fr), "Déjà utilisé par « Précédent ».");
         let media = CaptureError::Invalid(ShortcutError::MediaKey("MediaPlayPause".into()));
         // Windows has no media keys setting (G2 is macOS only).

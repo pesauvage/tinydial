@@ -1237,7 +1237,11 @@ applications, comme les autres fenêtres ; la bulle et le menu suivent le mode W
       et l'interface le dit clairement. macOS ne connaît pas F21 à F24 (codes de touche
       jusqu'à F20). Touche sans modificateur acceptée par `RegisterEventHotKey` :
       **vérifié** (05/12/2026, F6 seule enregistrée et déclenchée, 50 à 70 ms) ;
-    - Windows : à écrire en C.
+    - Windows (C10, 18/12/2026) : toute touche, même seule (F24, une flèche, une
+      lettre), sauf ce que `RegisterHotKey` refuse lui-même : le message « raccourci
+      déjà pris » existant. F13 à F24 sont saisies par leur code (`F24`) et
+      enregistrées comme `VK_F24`. Une lettre seule bloquerait la frappe partout :
+      aucune règle ajoutée, c'est au user de choisir.
   - **Touches média** : elles ne passent pas par ces champs, elles ont leur interrupteur
     (ci-dessous). Un champ les refuse, avec un message qui renvoie à l'interrupteur
     (choix de l'utilisateur, 05/12/2026).
@@ -2039,6 +2043,15 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     corrigé par la lecture différée et la vue retenue. Ensuite, un seul changement par
     geste, vu par l'utilisateur : ouverture → Spotify 38 % 1,7 s après le lancement ;
     lecture et pause → rien ne change ; quitté → la One 12 % en 0,6 s.
+- 🔄 **C10. Une touche seule comme raccourci sous Windows** (§7 *Modificateurs*,
+  décision de l'utilisateur du 05/12/2026, jamais écrite pour Windows). Vu sur le PC
+  le 18/12/2026 : F24 seule refusée (« Ajoutez Ctrl, Alt ou Win ») depuis un clavier
+  programmable. *Terminé quand* les Réglages du PC gardent F24 (Volume +) et F23
+  (Volume −) seules, et que ces touches font bouger le volume.
+  - Code (branche `windows-bare-keys`) : `CaptureError::NeedsModifier` et son message
+    retirés ; l'aide des Réglages Windows cite « une touche seule comme F24 ». Test :
+    F13 à F24 seules saisies et gardées sous Windows. 431 tests sur le Mac ;
+    `cargo xwin check` sans avertissement.
 - ⏳ **C5. Journée d'usage réel** (reportée de B5) : une journée de pilotage au quotidien
   sur le PC Windows de l'utilisateur, problèmes notés et corrigés.
 
