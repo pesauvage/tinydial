@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -257,7 +258,9 @@ struct Tray {
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
 thread_local! {
-    static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+    /// Never dropped, like the OSD (`osd/windows.rs`, C11): the menu painter's
+    /// Direct2D factory must not be released while the process exits.
+    static TRAY: ManuallyDrop<RefCell<Option<Tray>>> = const { ManuallyDrop::new(RefCell::new(None)) };
     /// What came before [`install`]: applied by it.
     static PENDING: RefCell<(Option<(MenuSpec, IconChoice)>, Option<Vec<(Action, Shortcut)>>)> =
         const { RefCell::new((None, None)) };
