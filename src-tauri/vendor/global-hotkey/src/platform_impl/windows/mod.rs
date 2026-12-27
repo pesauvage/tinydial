@@ -4,6 +4,7 @@
 
 use std::ptr;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use keyboard_types::{Code, Modifiers};
 use windows_sys::Win32::{
@@ -18,7 +19,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{hotkey::HotKey, GlobalHotKeyEvent};
+use crate::{hotkey::HotKey, press::Press, GlobalHotKeyEvent};
 
 pub struct GlobalHotKeyManager {
     hwnd: HWND,
@@ -147,8 +148,13 @@ impl GlobalHotKeyManager {
         Ok(())
     }
 }
-/// Tinydial: the hot keys whose release is awaited (by their id).
-static HELD: Mutex<Vec<WPARAM>> = Mutex::new(Vec::new());
+/// Tinydial: the hot keys whose release is awaited (by their id), with the
+/// time their last press was passed on.
+static HELD: Mutex<Vec<(WPARAM, Instant)>> = Mutex::new(Vec::new());
+
+fn send(id: WPARAM, state: crate::HotKeyState) {
+    GlobalHotKeyEvent::send(GlobalHotKeyEvent { id: id as _, state });
+}
 
 unsafe extern "system" fn global_hotkey_proc(
     hwnd: HWND,
@@ -157,30 +163,46 @@ unsafe extern "system" fn global_hotkey_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_HOTKEY {
-        // Tinydial: a hot key whose release is still awaited is held, and this
-        // message is a repeat from Windows: dropped, as with `MOD_NOREPEAT`.
-        // When an elevated window has the focus, `GetAsyncKeyState` reads 0
-        // for every key (UIPI): the release comes at once, and the repeats
-        // pass as new presses, the only sign that the key is still held.
-        {
+        // Tinydial: a hot key whose release is still awaited looks held. Its
+        // message is a repeat from Windows, dropped as with `MOD_NOREPEAT`,
+        // unless it comes too soon for a repeat: then the key went up and down
+        // between two reads of its state (a rotary knob), and it is a new
+        // press (see `press.rs`). When an elevated window has the focus,
+        // `GetAsyncKeyState` reads 0 for every key (UIPI): the release comes
+        // at once, and the repeats pass as new presses, the only sign that the
+        // key is still held. Events are sent without the lock: the handlers
+        // run Tinydial's code, which must not wait on this window's thread.
+        let now = Instant::now();
+        let press = {
             let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-            if held.contains(&wparam) {
+            match held.iter_mut().find(|(id, _)| *id == wparam) {
+                Some(entry) => {
+                    let press = crate::press::classify(Some(entry.1), now);
+                    if press == Press::Again {
+                        entry.1 = now;
+                    }
+                    press
+                }
+                None => {
+                    held.push((wparam, now));
+                    Press::First
+                }
+            }
+        };
+        match press {
+            Press::Repeat => return 0,
+            Press::Again => {
+                send(wparam, crate::HotKeyState::Released);
+                send(wparam, crate::HotKeyState::Pressed);
                 return 0;
             }
-            held.push(wparam);
+            Press::First => send(wparam, crate::HotKeyState::Pressed),
         }
-        GlobalHotKeyEvent::send(GlobalHotKeyEvent {
-            id: wparam as _,
-            state: crate::HotKeyState::Pressed,
-        });
         std::thread::spawn(move || loop {
             let state = GetAsyncKeyState(HIWORD(lparam as u32) as i32);
             if state == 0 {
-                HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|&id| id != wparam);
-                GlobalHotKeyEvent::send(GlobalHotKeyEvent {
-                    id: wparam as _,
-                    state: crate::HotKeyState::Released,
-                });
+                HELD.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != wparam);
+                send(wparam, crate::HotKeyState::Released);
                 break;
             }
             // Sleep to avoid burning a core for the whole hold duration

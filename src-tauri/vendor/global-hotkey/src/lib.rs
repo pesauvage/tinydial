@@ -56,6 +56,8 @@ use once_cell::sync::{Lazy, OnceCell};
 mod error;
 pub mod hotkey;
 mod platform_impl;
+#[cfg(target_os = "windows")]
+mod press;
 
 pub use self::error::*;
 use hotkey::HotKey;

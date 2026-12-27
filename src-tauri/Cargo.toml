@@ -94,7 +94,8 @@ windows = { version = "0.62", features = [
 ] }
 
 # global-hotkey 0.8.0 with Windows repeats passed on when the key state is
-# hidden (an elevated window has the focus): see vendor/global-hotkey and
-# src/shortcuts/repeat.rs.
+# hidden (an elevated window has the focus), and quick taps of a key that
+# still looks held passed on as new presses (a rotary knob): see
+# vendor/global-hotkey (src/press.rs) and src/shortcuts/repeat.rs.
 [patch.crates-io]
 global-hotkey = { path = "vendor/global-hotkey" }

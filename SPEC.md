@@ -429,6 +429,14 @@ sur macOS, un raccourci global maintenu ne produit **qu'un** `Pressed` puis un
     lui-même marche. Décision de l'utilisateur : corriger après les gestes du PC, en
     laissant Windows répéter le raccourci (sans `MOD_NOREPEAT`), ce qui vaut pour toute
     app administrateur.
+  - **Molette** (C10, 27/12/2026) : une molette sans crans programmée en F23 / F24
+    envoie des frappes de 8 ms, espacées de 16 à 32 ms. Entre deux lectures de la
+    touche (toutes les 50 ms), elle paraît encore enfoncée, et ses frappes suivantes
+    étaient jetées comme des répétitions : **2 pas reçus sur 13** en tournant vite.
+    Windows ne répète une touche qu'après le délai du clavier (250 ms au plus court) :
+    un `WM_HOTKEY` reçu moins de **200 ms** après le dernier appui transmis est donc un
+    nouvel appui, transmis comme un relâchement puis un appui (`global-hotkey` patché,
+    `vendor/global-hotkey/src/press.rs`).
 
 ### App Spotify locale
 Validé sur macOS par le spike (§9, étape 0). Windows : à valider en tâche C2 (§9).
@@ -2052,6 +2060,14 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     retirés ; l'aide des Réglages Windows cite « une touche seule comme F24 ». Test :
     F13 à F24 seules saisies et gardées sous Windows. 431 tests sur le Mac ;
     `cargo xwin check` sans avertissement.
+  - PC (27/12/2026, installeur de la branche par-dessus la 1.0.0, réglages gardés) :
+    F24 et F23 seules gardées par les Réglages (« registered » dans le journal), et
+    elles font bouger le volume de Spotify (vu par l'utilisateur). F13, F14 et F15
+    seules aussi (Couper le son, Lecture aléatoire, Répétition).
+  - Molette sans crans (clavier programmable) : « pas smooth, si je vais trop vite ça
+    déconne ». Mesure (crochet clavier de bas niveau, journal en debug) : tour lent,
+    5 frappes de F24 environ 100 ms apart, 5 pas reçus ; tour rapide, 13 frappes de F23
+    en 450 ms, **2 pas reçus**. Cause et correctif : §4 *Volume ±*, *Molette*.
 - ⏳ **C5. Journée d'usage réel** (reportée de B5) : une journée de pilotage au quotidien
   sur le PC Windows de l'utilisateur, problèmes notés et corrigés.
 

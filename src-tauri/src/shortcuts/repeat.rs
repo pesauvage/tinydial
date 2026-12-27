@@ -2,8 +2,10 @@
 //!
 //! A held global shortcut gives one `Pressed` then one `Released`, without
 //! any repeat from the OS: macOS does not repeat hot keys, and the plugin
-//! registers Windows hot keys with `MOD_NOREPEAT` (it then polls the key
-//! every 50 ms to report its release). Tinydial therefore repeats Volume ±
+//! polls a Windows hot key every 50 ms to report its release, and drops
+//! Windows' repeats while the key looks held (patched `global-hotkey`, see
+//! `vendor/`). A tap that comes sooner than any repeat could (a rotary knob)
+//! arrives as a release then a new press. Tinydial therefore repeats Volume ±
 //! itself, with the user's keyboard delay and rate (never faster than
 //! [`FASTEST`]), until:
 //! - the shortcut is released;
