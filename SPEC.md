@@ -2051,7 +2051,7 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     corrigé par la lecture différée et la vue retenue. Ensuite, un seul changement par
     geste, vu par l'utilisateur : ouverture → Spotify 38 % 1,7 s après le lancement ;
     lecture et pause → rien ne change ; quitté → la One 12 % en 0,6 s.
-- 🔄 **C10. Une touche seule comme raccourci sous Windows** (§7 *Modificateurs*,
+- ✅ **C10. Une touche seule comme raccourci sous Windows** (§7 *Modificateurs*,
   décision de l'utilisateur du 05/12/2026, jamais écrite pour Windows). Vu sur le PC
   le 18/12/2026 : F24 seule refusée (« Ajoutez Ctrl, Alt ou Win ») depuis un clavier
   programmable. *Terminé quand* les Réglages du PC gardent F24 (Volume +) et F23
@@ -2068,6 +2068,8 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     déconne ». Mesure (crochet clavier de bas niveau, journal en debug) : tour lent,
     5 frappes de F24 environ 100 ms apart, 5 pas reçus ; tour rapide, 13 frappes de F23
     en 450 ms, **2 pas reçus**. Cause et correctif : §4 *Volume ±*, *Molette*.
+    Après le correctif (commit suivant, même essai) : **113 frappes sur 113 reçues**
+    (51 F24, 62 F23), « fluide » pour l'utilisateur. Volume de Spotify remis à 55 %.
 - ⏳ **C5. Journée d'usage réel** (reportée de B5) : une journée de pilotage au quotidien
   sur le PC Windows de l'utilisateur, problèmes notés et corrigés.
 
