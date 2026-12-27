@@ -2070,6 +2070,25 @@ Sonos avec les raccourcis, réglé à la main dans `config.toml`.
     en 450 ms, **2 pas reçus**. Cause et correctif : §4 *Volume ±*, *Molette*.
     Après le correctif (commit suivant, même essai) : **113 frappes sur 113 reçues**
     (51 F24, 62 F23), « fluide » pour l'utilisateur. Volume de Spotify remis à 55 %.
+- 🔄 **C11. Plantage à l'arrêt de Windows** (vu sur le PC le 27/12/2026, 21:41, en
+  lançant une mise à jour de Windows puis l'arrêt du PC) : boîte « tinydial.exe -
+  Application Error », exception 0xC000000D (STATUS_INVALID_PARAMETER) dans ntdll.
+  *Terminé quand* un arrêt de session (le Gestionnaire de redémarrage, comme une
+  mise à jour) ferme Tinydial sans boîte d'erreur, alors que la bulle a déjà été
+  affichée.
+  - Pile (vidage complet du processus, symboles de Microsoft) : tao reçoit
+    `WM_ENDSESSION` et appelle `std::process::exit(0)` depuis la procédure de fenêtre ;
+    `RtlExitUserProcess` tue les autres threads puis détruit les variables par thread
+    du thread principal (`RtlpFlsDataCleanup`) ; celle de l'OSD libère la fabrique
+    Direct2D, qui détruit son appareil D3D11 WARP ; WARP vide ses tâches sur son pool
+    de threads déjà mort (`Task::ScheduleTask` → `TppRaiseInvalidParameter`). Levée
+    pendant un rappel de fenêtre, l'exception est fatale. Le journal ne montre rien.
+  - Correctif : la variable par thread de l'OSD (`osd/windows.rs`) est enveloppée dans
+    `ManuallyDrop` : jamais détruite à la sortie, Windows libère tout. Les autres
+    variables par thread du thread principal ne tiennent ni Direct2D ni D3D ; celle
+    des contrôles média vit sur des threads MTA, détruite à leur fin normale.
+    431 tests sur le Mac ; `cargo xwin check` sans avertissement. Pas de test
+    unitaire : seule la sortie du processus déclenche le défaut.
 - ⏳ **C5. Journée d'usage réel** (reportée de B5) : une journée de pilotage au quotidien
   sur le PC Windows de l'utilisateur, problèmes notés et corrigés.
 

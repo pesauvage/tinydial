@@ -101,7 +101,13 @@ const THEME_ENV: &str = "TINYDIAL_OSD_THEME";
 
 thread_local! {
     // Win32 windows belong to their thread: the bubble lives on the main thread.
-    static OSD: RefCell<Option<Osd>> = const { RefCell::new(None) };
+    //
+    // Never dropped: the main thread's locals are only destroyed while the process
+    // exits (`std::process::exit`, e.g. from tao on `WM_ENDSESSION`), after Windows
+    // has killed the other threads. Releasing the Direct2D factory then makes WARP
+    // flush on its dead thread pool, which raises 0xC000000D and shows an
+    // "Application Error" box (C11). The system frees everything at exit anyway.
+    static OSD: ManuallyDrop<RefCell<Option<Osd>>> = const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
 /// Logged once if the bubble cannot be created.
