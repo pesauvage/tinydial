@@ -2765,6 +2765,15 @@ les choix de l'utilisateur, notés ici avant le code.
     - premier lancement du dmg téléchargé (« Open Anyway », `xattr`) sur un **Mac non
       géré** (aucun disponible ; le Mac de l'utilisateur est géré par MDM, §8), et
       l'avertissement SmartScreen d'un installeur téléchargé par un navigateur.
+- 🔄 **Release v1.0.1** (accord de l'utilisateur, 27/12/2026) : C10 (touche seule
+  comme raccourci sous Windows, crans rapides d'une molette) et C11 (plus de
+  plantage à l'arrêt de Windows). *Terminé quand* la release v1.0.1 est publiée
+  (release normale) avec les mêmes 6 fichiers que la v1.0.0, et que les Tinydial installés sur le Mac et le PC la trouvent, l'installent et
+  relancent.
+  - Version 1.0.1 dans `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `package.json`
+    et `package-lock.json` ; 431 tests sur le Mac. Branche `release-1.0.1`
+    rebasée sur `dev` (f4e0958, avec C11) le 28/12/2026.
+  - Notes en anglais, seulement les changements (choix de l'utilisateur en F2).
 
 ### Tests unitaires
 Sur la logique pure :
